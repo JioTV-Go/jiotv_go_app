@@ -199,7 +199,9 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     val gson = viewModel.gson
 
     val favoriteServer = remember { OmniServer("Favorites", FAVORITES_SERVER_URL, true) }
-    val freeJioServer = remember(port) { OmniServer("JioTV Go", "http://127.0.0.1:$port", false) }
+    val isHttps = prefManager.myPrefs.isHTTPS
+    val localBaseURL = "${if (isHttps) "https" else "http"}://127.0.0.1:$port"
+    val freeJioServer = remember(port, isHttps) { OmniServer("JioTV Go", localBaseURL, false) }
     val availableServers = remember(favoriteServer, freeJioServer) { listOf(favoriteServer, freeJioServer) }
 
     val autoOpenPref = prefManager.myPrefs.omniAutoOpenServer
@@ -246,6 +248,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
 
     val snackbarHostState = remember { SnackbarHostState() }
     var backPressedOnce by remember { mutableStateOf(false) }
+
 
     LaunchedEffect(currentServer) {
         hasAutoplayed = false
@@ -1080,8 +1083,25 @@ fun OmniCatchupOverlay(
         try {
             withContext(Dispatchers.IO) {
                 val channelId = channel.id ?: ""
-                val urlString = "http://127.0.0.1:$localPORT/epg/$channelId/$selectedOffset"
+                val isHttps = preferenceManager.myPrefs.isHTTPS
+                val localBaseURL = "${if (isHttps) "https" else "http"}://127.0.0.1:$localPORT"
+
+                val urlString = "$localBaseURL/epg/$channelId/$selectedOffset"
                 val connection = URL(urlString).openConnection() as HttpURLConnection
+
+                if (connection is javax.net.ssl.HttpsURLConnection) {
+                    val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                        @SuppressLint("TrustAllX509TrustManager")
+                        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+                        @SuppressLint("TrustAllX509TrustManager")
+                        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+                        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+                    })
+                    val sslContext = javax.net.ssl.SSLContext.getInstance("TLS")
+                    sslContext.init(null, trustAllCerts, java.security.SecureRandom())
+                    connection.sslSocketFactory = sslContext.socketFactory
+                    connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+                }
                 connection.connectTimeout = 5000
                 connection.readTimeout = 5000
 
@@ -1154,6 +1174,9 @@ fun OmniCatchupOverlay(
     val todayCal = Calendar.getInstance()
     val isTv = LocalConfiguration.current.screenWidthDp >= 600
 
+    val isHttps = preferenceManager.myPrefs.isHTTPS
+    val localBaseURL = "${if (isHttps) "https" else "http"}://127.0.0.1:$localPORT"
+
     Box(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).zIndex(100f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}.focusGroup()
     ) {
@@ -1214,6 +1237,7 @@ fun OmniCatchupOverlay(
                             val isLive = currentTime >= program.startEpoch && currentTime <= program.endEpoch
                             OmniCatchupTile(
                                 program = program, isLive = isLive, isTv = isTv, localPORT = localPORT, isResolving = (resolvingProgramSrno == program.srno),
+                                isHTTPS =preferenceManager.myPrefs.isHTTPS,
                                 onClick = {
                                     if (isLive) {
                                         onPlayChannel(channel)
@@ -1221,7 +1245,8 @@ fun OmniCatchupOverlay(
                                         if (resolvingProgramSrno != null) return@OmniCatchupTile
                                         resolvingProgramSrno = program.srno
                                         coroutineScope.launch {
-                                            val videoUrl = "http://127.0.0.1:$localPORT/catchup/render/${channel.id}?start=${program.startEpoch}&end=${program.endEpoch}&srno=${program.srno}"
+                                            val videoUrl = "$localBaseURL/catchup/render/${channel.id}?start=${program.startEpoch}&end=${program.endEpoch}&srno=${program.srno}"
+//                                            val videoUrl = "http://127.0.0.1:$localPORT/catchup/render/${channel.id}?start=${program.startEpoch}&end=${program.endEpoch}&srno=${program.srno}"
                                             val resolved = resolveCatchupStream(context, videoUrl)
                                             resolvingProgramSrno = null
                                             if (resolved != null) {
@@ -1265,10 +1290,26 @@ fun OmniChannelGridItem(
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.1f else 1.0f)
 
-
     val scope = rememberCoroutineScope()
     var keyPressJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var isLongPressHandled by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val prefManager = remember { SkySharedPref.getInstance(context) }
+
+    val customImageLoader = remember {
+        coil.ImageLoader.Builder(context)
+            .okHttpClient { getSharedOkHttpClient(context) }
+            .build()
+    }
+
+    val logoUrl = remember(channel.logo) {
+        val url = channel.logo
+        if (url != null && prefManager.myPrefs.isHTTPS && (url.contains("127.0.0.1") || url.contains("localhost"))) {
+            url.replace("http://", "https://")
+        } else url
+    }
+
 
     Box(
         modifier = modifier
@@ -1319,7 +1360,8 @@ fun OmniChannelGridItem(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 AsyncImage(
-                    model = channel.logo,
+                    model = logoUrl,                 // UPDATE THIS
+                    imageLoader = customImageLoader, // ADD THIS
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1878,10 +1920,22 @@ fun OmniCatchupTile(
     isTv: Boolean,
     localPORT: Int,
     isResolving: Boolean,
+    isHTTPS:Boolean,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
+
+    val localBaseURL = "${if (isHTTPS) "https" else "http"}://127.0.0.1:$localPORT"
+
+    // --- ADD IMAGE LOADER ---
+    val context = LocalContext.current
+    val customImageLoader = remember {
+        coil.ImageLoader.Builder(context)
+            .okHttpClient { getSharedOkHttpClient(context) }
+            .build()
+    }
+    // ------------------------
 
     Card(
         modifier = Modifier
@@ -1908,7 +1962,8 @@ fun OmniCatchupTile(
             ) {
                 if (program.episodePoster.isNotBlank()) {
                     AsyncImage(
-                        model = "http://127.0.0.1:$localPORT/jtvposter/${program.episodePoster}",
+                        model = "$localBaseURL/jtvposter/${program.episodePoster}",
+                        imageLoader = customImageLoader, // ADD THIS
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -1976,6 +2031,62 @@ fun OmniCatchupTile(
 }
 
 suspend fun resolveCatchupStream(context: Context, renderUrl: String): ResolvedCatchupStream? {
+    return withContext(Dispatchers.IO) {
+        try {
+            val connection = URL(renderUrl).openConnection() as HttpURLConnection
+
+            // --> ADD THIS SSL BYPASS here as well:
+            if (connection is javax.net.ssl.HttpsURLConnection) {
+                val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                    override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+                    override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+                    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+                })
+                val sslContext = javax.net.ssl.SSLContext.getInstance("TLS")
+                sslContext.init(null, trustAllCerts, java.security.SecureRandom())
+                connection.sslSocketFactory = sslContext.socketFactory
+                connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+            }
+
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+            val html = connection.inputStream.bufferedReader().use { it.readText() }
+            val cleanHtml = html.replace("\\u0026", "&").replace("\\/", "/")
+
+            val playUrlRegex = """player\.load\(\s*["']([^"']+)["']\s*\)""".toRegex()
+            val licenseUrlRegex = """const licenseUrl\s*=\s*["']([^"']+)["']""".toRegex()
+
+            var playUrlMatch = playUrlRegex.find(cleanHtml)?.groupValues?.get(1)
+            var licenseUrlMatch = licenseUrlRegex.find(cleanHtml)?.groupValues?.get(1)
+
+            if (playUrlMatch == null) {
+                val hlsRegex = """src:\s*["']([^"']+)["']""".toRegex()
+                playUrlMatch = hlsRegex.find(cleanHtml)?.groupValues?.get(1)
+            }
+
+            if (playUrlMatch != null) {
+                // --> UPDATE localBase GENERATION
+                val prefs = SkySharedPref.getInstance(context).myPrefs
+                val isHttps = prefs.isHTTPS // or .isHTTPS
+                val localBase = "${if (isHttps) "https" else "http"}://127.0.0.1:${prefs.jtvGoServerPort}"
+
+                val absolutePlayUrl = if (playUrlMatch.startsWith("/")) "$localBase$playUrlMatch" else playUrlMatch
+                val absoluteLicenseUrl = licenseUrlMatch?.let {
+                    if (it.isBlank()) null
+                    else if (it.startsWith("/")) "$localBase$it"
+                    else it
+                }
+                ResolvedCatchupStream(absolutePlayUrl, absoluteLicenseUrl)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.e("OmniCatchup", "Error resolving catchup stream", e)
+            null
+        }
+    }
+}
+suspend fun resolveCatchupStream2(context: Context, renderUrl: String): ResolvedCatchupStream? {
     return withContext(Dispatchers.IO) {
         try {
             val connection = URL(renderUrl).openConnection() as HttpURLConnection

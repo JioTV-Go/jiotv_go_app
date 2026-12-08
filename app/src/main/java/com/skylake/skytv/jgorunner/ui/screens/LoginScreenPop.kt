@@ -111,7 +111,8 @@ private fun LoginDialogContent(
     val preferenceManager = SkySharedPref.getInstance(context)
     val scrollState = rememberScrollState()
     val localPORT by remember { mutableIntStateOf(preferenceManager.myPrefs.jtvGoServerPort) }
-    val basefinURL = "http://localhost:$localPORT"
+//    val basefinURL = "http://localhost:$localPORT"
+    val basefinURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPORT"
 
     val glowColors = remember {
         listOf(

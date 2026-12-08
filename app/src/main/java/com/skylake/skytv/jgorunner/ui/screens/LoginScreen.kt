@@ -74,7 +74,9 @@ fun LoginScreen(context: Context) {
     val localPORT by remember {
         mutableIntStateOf(preferenceManager.myPrefs.jtvGoServerPort)
     }
-    val basefinURL = "http://localhost:$localPORT"
+//    val basefinURL = "http://localhost:$localPORT"
+
+    val basefinURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPORT"
 
     val glowColors = listOf(
         Color.Red,

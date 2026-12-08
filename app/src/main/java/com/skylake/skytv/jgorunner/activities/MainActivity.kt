@@ -1034,6 +1034,7 @@ class MainActivity : FragmentActivity() {
                             .show()
                     }
                 },
+                isHTTPS = preferenceManager.myPrefs.isHTTPS
             )
         }
     }
@@ -1069,7 +1070,11 @@ class MainActivity : FragmentActivity() {
 
         // If not public, always return localhost URL
         if (!isPublic)
-            return "http://localhost:$savedPortNumber/playlist.m3u"
+            return if (preferenceManager.myPrefs.isHTTPS) {
+                "https://localhost:$savedPortNumber/playlist.m3u"
+            } else {
+                "http://localhost:$savedPortNumber/playlist.m3u"
+            }
 
         val activeNetwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             connectivityManager.activeNetwork
@@ -1096,13 +1101,21 @@ class MainActivity : FragmentActivity() {
                 val ipAddress = ipAddresses?.firstOrNull() // Get the first IPv4 address
 
                 if (ipAddress != null)
-                    return "http://$ipAddress:$savedPortNumber/playlist.m3u"
+                    return if (preferenceManager.myPrefs.isHTTPS) {
+                        "https://$ipAddress:$savedPortNumber/playlist.m3u"
+                    } else {
+                        "http://$ipAddress:$savedPortNumber/playlist.m3u"
+                    }
             }
 
             // Check if the network is mobile data
             if (networkCapabilities != null) {
                 if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                    return "http://localhost:$savedPortNumber/playlist.m3u"
+                    return if (preferenceManager.myPrefs.isHTTPS) {
+                        "https://localhost:$savedPortNumber/playlist.m3u"
+                    } else {
+                        "http://localhost:$savedPortNumber/playlist.m3u"
+                    }
                 }
             }
         }

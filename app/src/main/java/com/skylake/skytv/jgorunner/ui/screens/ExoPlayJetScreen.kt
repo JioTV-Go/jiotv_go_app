@@ -145,7 +145,8 @@ fun ExoPlayJetScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val overlayDisplayTimeMs = 3000
     val localPORT by remember { mutableIntStateOf(preferenceManager.myPrefs.jtvGoServerPort) }
-    val basefinURL = "http://localhost:$localPORT"
+//    val basefinURL = "http://localhost:$localPORT"
+    val basefinURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPORT"
     val tvNAV = preferenceManager.myPrefs.selectedRemoteNavTV ?: "0"
     val pipEnabled = preferenceManager.myPrefs.enablePip
     val isTv = remember {

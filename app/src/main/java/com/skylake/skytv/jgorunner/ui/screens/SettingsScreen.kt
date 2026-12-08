@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mediation
 import androidx.compose.material.icons.filled.Pix
 import androidx.compose.material.icons.filled.Public
@@ -158,6 +159,10 @@ fun SettingsScreen(
         mutableIntStateOf(preferenceManager.myPrefs.jtvGoServerPort)
     }
 
+    var isSwitchOnForHTTPS by remember {
+        mutableStateOf(preferenceManager.myPrefs.isHTTPS)
+    }
+
     var showPortDialog by remember { mutableStateOf(false) }
     var showModeDialog by remember { mutableStateOf(false) }
     var showOperationDialog by remember { mutableStateOf(false) }
@@ -167,6 +172,9 @@ fun SettingsScreen(
     var showRestartDialog by remember { mutableStateOf(false) }
     var showRestartAppDialog by remember { mutableStateOf(false) }
     var showRestart by remember { mutableStateOf(false) }
+    var showHTTPSWarningDialog by remember { mutableStateOf(false) }
+    var showHttpsNewBadge by remember { mutableStateOf(true) }
+
 
     // Update shared preference when switch states change
     LaunchedEffect(isSwitchOnForLOCAL) {
@@ -230,6 +238,11 @@ fun SettingsScreen(
 
     LaunchedEffect(selectedIndex) {
         preferenceManager.myPrefs.operationMODE = selectedIndex
+        applySettings()
+    }
+
+    LaunchedEffect(isSwitchOnForHTTPS) {
+        preferenceManager.myPrefs.isHTTPS = isSwitchOnForHTTPS
         applySettings()
     }
 
@@ -331,6 +344,24 @@ fun SettingsScreen(
             item {
                 SettingSwitchItem(
                     icon = Icons.Filled.Security,
+                    title = "Enable HTTPS",
+                    subtitle = "Serve traffic securely (Experimental)",
+                    isChecked = isSwitchOnForHTTPS,
+                    showBadge = showHttpsNewBadge,
+                    onCheckedChange = { isChecked ->
+                        if (isChecked) {
+                            showHTTPSWarningDialog = true
+                            showHttpsNewBadge = false
+                        } else {
+                            isSwitchOnForHTTPS = false
+                        }
+                    }
+                )
+            }
+
+            item {
+                SettingSwitchItem(
+                    icon = Icons.Filled.Lock,
                     title = "DRM",
                     subtitle =  "DRM toggle [chrome/firefox only]",
                     isChecked = isSwitchOnForDRM,
@@ -690,6 +721,35 @@ fun SettingsScreen(
         }
     )
 
+    if (showHTTPSWarningDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showHTTPSWarningDialog = false
+                isSwitchOnForHTTPS = false
+            },
+            title = { Text("Experimental HTTPS") },
+            text = {
+                Text("This feature is experimental. Local HTTPS uses a self-signed SSL certificate. Because it is not verified by an official authority, your browser or client will flag it as a security risk (e.g., 'Your connection is not private'). You will need to manually accept the risk/bypass the warning in your browser to connect.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showHTTPSWarningDialog = false
+                    isSwitchOnForHTTPS = true
+                }) {
+                    Text("I Understand")
+                }
+            },
+            dismissButton = {
+                Button(onClick = {
+                    showHTTPSWarningDialog = false
+                    isSwitchOnForHTTPS = false
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     // Restart App Dialog
     if (showRestartAppDialog) {
         Dialog(
@@ -820,6 +880,7 @@ fun SettingSwitchItem(
     subtitle: String,
     isChecked: Boolean,
     enabled: Boolean = true,
+    showBadge: Boolean = false,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -833,11 +894,27 @@ fun SettingSwitchItem(
     ) {
         Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(24.dp))
         Spacer(modifier = Modifier.width(16.dp))
-        Column {
-            Text(text = title, fontWeight = FontWeight.Bold)
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = title, fontWeight = FontWeight.Bold)
+                if (showBadge) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "New",
+                        color = Color.Red,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .background(
+                                color = Color.Red.copy(alpha = 0.1f),
+                                shape = MaterialTheme.shapes.small
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Text(text = subtitle, fontSize = 12.sp, color = Color.Gray)
         }
-        Spacer(modifier = Modifier.weight(1f))
         Switch(checked = isChecked, onCheckedChange = { onCheckedChange(it) }, enabled = enabled)
     }
 }

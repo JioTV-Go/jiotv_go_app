@@ -6,67 +6,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.SecureRandom
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+import java.security.cert.X509Certificate
+import javax.net.ssl.HostnameVerifier
 import kotlin.math.min
 import kotlin.math.pow
-
-enum class LocalServerProbeStatus {
-    READY,
-    RUNNING_BUT_LOGIN_REQUIRED,
-    UNREACHABLE
-}
-
-suspend fun probeLocalServer(port: Int = 5350): LocalServerProbeStatus = withContext(Dispatchers.IO) {
-    val streamEndpoint = "http://localhost:$port/live/143.m3u8"
-    val reachabilityEndpoint = "http://localhost:$port/playlist.m3u"
-
-    var serverReachable = false
-    var loggedIn = false
-
-    fun request(url: String, method: String, followRedirects: Boolean): Int? {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 4000
-            readTimeout = 4000
-            instanceFollowRedirects = followRedirects
-        }
-        return try {
-            connection.responseCode
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    try {
-        val reachCode = request(reachabilityEndpoint, "HEAD", followRedirects = false)
-        if (reachCode != null) {
-            serverReachable = true
-            Log.d("ServerLoginCheck", "Reachability probe $reachabilityEndpoint -> $reachCode")
-        }
-    } catch (e: Exception) {
-        Log.w("ServerLoginCheck", "Reachability probe failed", e)
-    }
-
-    try {
-        val streamCode = request(streamEndpoint, "GET", followRedirects = false)
-        if (streamCode != null) {
-            serverReachable = true
-            Log.d("ServerLoginCheck", "Stream probe $streamEndpoint -> $streamCode")
-            if (streamCode in 200..399) {
-                loggedIn = true
-            }
-        }
-    } catch (e: Exception) {
-        serverReachable = true
-        Log.w("ServerLoginCheck", "Stream probe failed (treated as login required)", e)
-    }
-
-    when {
-        loggedIn -> LocalServerProbeStatus.READY
-        serverReachable -> LocalServerProbeStatus.RUNNING_BUT_LOGIN_REQUIRED
-        else -> LocalServerProbeStatus.UNREACHABLE
-    }
-}
-
+import kotlin.time.Duration.Companion.milliseconds
 
 suspend fun checkServerStatus(
     port: Int = 5350,
@@ -75,11 +24,13 @@ suspend fun checkServerStatus(
     onServerDown: () -> Unit,
     baseDelay: Long = 150L,
     maxDelay: Long = 2000L,
-    maxAttempts: Int = 12
+    maxAttempts: Int = 12,
+    isHTTPS: Boolean = false
 ) {
-    val url = URL("http://localhost:$port/live/143.m3u8")
+    val basefinURL = "${if (isHTTPS) "https" else "http"}://localhost:$port/live/mpd/143"
+    val url = URL(basefinURL)
     var lastResponseCode: Int? = null
-    var retry500Count = 0 // Counter for 500 retries
+    var retry500Count = 0
 
     fun calculateDelay(attempt: Int): Long {
         val delay = baseDelay * (1.5.pow(attempt.toDouble())).toLong()
@@ -92,6 +43,21 @@ suspend fun checkServerStatus(
             val connection = (withContext(Dispatchers.IO) {
                 url.openConnection()
             } as HttpURLConnection).apply {
+
+                if (this is HttpsURLConnection) {
+                    val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
+                        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+                    })
+
+                    val sslContext = SSLContext.getInstance("TLS")
+                    sslContext.init(null, trustAllCerts, SecureRandom())
+                    this.sslSocketFactory = sslContext.socketFactory
+                    this.hostnameVerifier = HostnameVerifier { _, _ -> true }
+                }
+
+
                 requestMethod = "HEAD"
                 connectTimeout = 5000 // 5 seconds timeout
                 readTimeout = 5000 // 5 seconds timeout
@@ -125,7 +91,7 @@ suspend fun checkServerStatus(
                         "ServerLoginCheck",
                         "Delaying for $delayDuration ms due to 500 error before the next retry."
                     )
-                    delay(delayDuration) // Add delay for 500 retries
+                    delay(delayDuration)
                 }
                 else -> {
                     Log.w("ServerLoginCheck", "Unexpected Response Code: $lastResponseCode")
@@ -142,7 +108,7 @@ suspend fun checkServerStatus(
         if (attempt < maxAttempts - 1) {
             val delayDuration = calculateDelay(attempt)
             Log.d("ServerLoginCheck", "Delaying for $delayDuration ms before the next attempt.")
-            delay(delayDuration)
+            delay(delayDuration.milliseconds)
         }
     }
 

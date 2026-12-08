@@ -95,7 +95,11 @@ fun HomeScreen(
 ) {
 
     val context = LocalContext.current
-    val regex = Regex("http://(?:\\d+\\.\\d+\\.\\d+\\.\\d+|localhost)(:\\d+)?")
+    val preferenceManager = SkySharedPref.getInstance(context)
+
+    val isHTTPS = if (preferenceManager.myPrefs.isHTTPS) "https" else "http"
+    val regex = Regex("$isHTTPS://(?:\\d+\\.\\d+\\.\\d+\\.\\d+|localhost)(:\\d+)?")
+
     fun updateURL(url: String): String {
         return url.replace(regex) { matchResult ->
             val port = matchResult.groups[1]?.value ?: ""
@@ -103,7 +107,7 @@ fun HomeScreen(
         }.replace("/playlist.m3u", "")
     }
     val baseUrl = updateURL(publicJTVServerURL)
-    val preferenceManager = SkySharedPref.getInstance(context)
+
 
     Column(
         modifier = Modifier

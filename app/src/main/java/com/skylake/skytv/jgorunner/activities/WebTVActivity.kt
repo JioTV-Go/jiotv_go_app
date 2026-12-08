@@ -79,9 +79,11 @@ class WebPlayerActivity : ComponentActivity() {
                 }
             }
 
+            val basefinURL = "${if (prefManager.myPrefs.isHTTPS) "https" else "http"}://localhost:%d"
+
             url = String.format(
                 Locale.getDefault(),
-                DEFAULT_URL_TEMPLATE,
+                basefinURL,
                 savedPortNumber
             ) + extraFilterUrl
         }
@@ -167,7 +169,7 @@ class WebPlayerActivity : ComponentActivity() {
         val settings = webView!!.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
-        settings.databaseEnabled = true
+//        settings.databaseEnabled = true
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
         settings.javaScriptCanOpenWindowsAutomatically = true

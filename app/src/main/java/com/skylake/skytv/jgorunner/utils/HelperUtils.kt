@@ -124,7 +124,8 @@ fun normalizePlaybackUrl(
 
     val parsedForScheme = runCatching { Uri.parse(url) }.getOrNull()
     if (parsedForScheme != null && parsedForScheme.scheme.isNullOrEmpty()) {
-        val base = "http://localhost:${skyPref.jtvGoServerPort}"
+//        val base = "http://localhost:${skyPref.jtvGoServerPort}"
+        val base = "${if (skyPref.isHTTPS) "https" else "http"}://localhost:${skyPref.jtvGoServerPort}"
         url = if (url.startsWith("/")) "$base$url" else "$base/$url"
     }
 

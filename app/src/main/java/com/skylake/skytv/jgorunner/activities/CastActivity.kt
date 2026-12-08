@@ -12,8 +12,10 @@ class CastActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val url: String?
-        val defaultUrlTemplate = "http://localhost:%d"
         val prefManager = SkySharedPref.getInstance(this)
+//        val defaultUrlTemplate = "http://localhost:%d"
+        val defaultUrlTemplate = "${if (prefManager.myPrefs.isHTTPS) "https" else "http"}://localhost:%d"
+
         val savedPortNumber = prefManager.myPrefs.jtvGoServerPort
         val filterQ = prefManager.myPrefs.filterQ
         val filterL = prefManager.myPrefs.filterL

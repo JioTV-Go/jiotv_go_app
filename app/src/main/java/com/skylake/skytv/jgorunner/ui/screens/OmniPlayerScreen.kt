@@ -102,7 +102,7 @@ private const val CONTROLS_IDLE_TIMEOUT_MS = 5000L
 @SuppressLint("StaticFieldLeak")
 private var sharedOkHttpClient: OkHttpClient? = null
 
-private fun getSharedOkHttpClient(context: Context): OkHttpClient {
+fun getSharedOkHttpClient(context: Context): OkHttpClient {
     return sharedOkHttpClient ?: synchronized(Any()) {
         sharedOkHttpClient ?: buildOkHttpClient(context.applicationContext).also { sharedOkHttpClient = it }
     }
@@ -450,6 +450,16 @@ fun OmniPlayerScreen(
                 ch.mpdUrl!!
             } else {
                 ch.m3u8Url ?: ch.url ?: ""
+            }
+
+            val isHttpsMode = preferenceManager.myPrefs.isHTTPS
+            if (isHttpsMode) {
+                if (rawPlaybackUrl.contains("127.0.0.1") || rawPlaybackUrl.contains("localhost")) {
+                    rawPlaybackUrl = rawPlaybackUrl.replace("http://", "https://")
+                }
+                if (resolvedLicenseUrl != null && (resolvedLicenseUrl.contains("127.0.0.1") || resolvedLicenseUrl.contains("localhost"))) {
+                    resolvedLicenseUrl = resolvedLicenseUrl.replace("http://", "https://")
+                }
             }
 
             preferenceManager.myPrefs.currChannelName = ch.name
