@@ -33,4 +33,30 @@ class OmniFavoritesStore(private val pref: SkySharedPref) {
 
     fun remove(id: String) { save(load().filterNot { it.id == id || it.name == id }) }
     fun isFavorite(channel: OmniChannel): Boolean = load().any { it.name == channel.name }
+
+    /** Moves the favorite named [name] by [delta] positions (negative = left/earlier). */
+    fun move(name: String, delta: Int) {
+        val entries = load()
+        val entry = entries.firstOrNull { it.name == name } ?: return
+        save(OmniHomeRows.move(entries, entry, delta))
+    }
+
+    /** Favorites resolved against [allChannels], in the user's saved order. */
+    fun orderedChannels(allChannels: List<OmniChannel>): List<OmniChannel> =
+        orderFavorites(load(), allChannels)
+
+    companion object {
+        /**
+         * Maps [favorites] to channels in [allChannels] by name, keeping the favorites' order.
+         * Favorites with no matching channel are skipped.
+         */
+        fun orderFavorites(
+            favorites: List<OmniFavoriteEntry>,
+            allChannels: List<OmniChannel>
+        ): List<OmniChannel> {
+            val byName = HashMap<String, OmniChannel>()
+            allChannels.forEach { ch -> ch.name?.let { byName.putIfAbsent(it, ch) } }
+            return favorites.mapNotNull { byName[it.name] }
+        }
+    }
 }

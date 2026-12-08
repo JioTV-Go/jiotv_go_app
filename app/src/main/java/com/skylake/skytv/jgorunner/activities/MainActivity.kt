@@ -290,6 +290,23 @@ class MainActivity : FragmentActivity() {
                 selectedScreenTV = backupPrefs.selectedScreenTV,
                 selectedRemoteNavTV = backupPrefs.selectedRemoteNavTV,
 
+                // Omni UI: keep user favorites and layout across app updates
+                omniFavoritesJson = backupPrefs.omniFavoritesJson,
+                omniAutoplayFirstChannel = backupPrefs.omniAutoplayFirstChannel,
+                omniAutoplayLastChannel = backupPrefs.omniAutoplayLastChannel,
+                omniEnableSwipeGestures = backupPrefs.omniEnableSwipeGestures,
+                omniEnableDoubleTapSeek = backupPrefs.omniEnableDoubleTapSeek,
+                omniAnimationEnabled = backupPrefs.omniAnimationEnabled,
+                omniQualityMaxHeight = backupPrefs.omniQualityMaxHeight,
+                omniSelectedCategories = backupPrefs.omniSelectedCategories,
+                omniSelectedLanguages = backupPrefs.omniSelectedLanguages,
+                omniAutoStartAppOnBoot = backupPrefs.omniAutoStartAppOnBoot,
+                omniAutoOpenServer = backupPrefs.omniAutoOpenServer,
+                omniGridColumnCount = backupPrefs.omniGridColumnCount,
+                omniLayoutMode = backupPrefs.omniLayoutMode,
+                omniHomeRowOrderJson = backupPrefs.omniHomeRowOrderJson,
+                omniHiddenRowsJson = backupPrefs.omniHiddenRowsJson,
+
 //                custURL = backupPrefs.custURL,
 //                channelListJson = backupPrefs.channelListJson,
 //                expDebug = backupPrefs.expDebug,

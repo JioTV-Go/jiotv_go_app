@@ -235,6 +235,9 @@ class SkySharedPref(context: Context) {
         @SharedPrefKey("omni_autostart_app_boot") var omniAutoStartAppOnBoot: Boolean = false,
         @SharedPrefKey("omni_auto_open_server") var omniAutoOpenServer: String? = "Jio",
         @SharedPrefKey("omniGridColumnCount") var omniGridColumnCount: Int = 0,
+        @SharedPrefKey("omni_layout_mode") var omniLayoutMode: String? = "grid",
+        @SharedPrefKey("omni_home_row_order_json") var omniHomeRowOrderJson: String? = "[]",
+        @SharedPrefKey("omni_hidden_rows_json") var omniHiddenRowsJson: String? = "[]",
     )
 
 

@@ -65,6 +65,7 @@ import com.skylake.skytv.jgorunner.activities.WebPlayerActivity
 import com.skylake.skytv.jgorunner.data.OmniRepository
 import com.skylake.skytv.jgorunner.data.SkySharedPref
 import com.skylake.skytv.jgorunner.data.OmniFavoritesStore
+import com.skylake.skytv.jgorunner.data.OmniHomeRows
 import com.skylake.skytv.jgorunner.ui.tvhome.OmniChannel
 import com.skylake.skytv.jgorunner.ui.tvhome.EpgProgram
 import com.skylake.skytv.jgorunner.ui.tvhome.EpgResponse
@@ -193,9 +194,42 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     var settingsUpdateTrigger by remember { mutableIntStateOf(0) }
     var showLogDialog by remember { mutableStateOf(false) }
     var favoriteRefreshTick by remember { mutableIntStateOf(0) }
+    // UI-only refresh for favorite badges/rows; does not trigger a channel re-fetch
+    var favoritesVersion by remember { mutableIntStateOf(0) }
     val favoritesStore = remember { OmniFavoritesStore(prefManager) }
     var gridColumnCount by remember(settingsUpdateTrigger) { mutableIntStateOf(prefManager.myPrefs.omniGridColumnCount ?: 0) }
     var showGridColumnDialog by remember { mutableStateOf(false) }
+
+    // Home rows layout (issue #152)
+    var layoutMode by remember { mutableStateOf(prefManager.myPrefs.omniLayoutMode ?: "grid") }
+    val stringListType = remember { object : TypeToken<List<String>>() {}.type }
+    var homeRowOrder by remember {
+        mutableStateOf(
+            try { gson.fromJson<List<String>>(prefManager.myPrefs.omniHomeRowOrderJson ?: "[]", stringListType) ?: emptyList() }
+            catch (_: Exception) { emptyList() }
+        )
+    }
+    var hiddenHomeRows by remember {
+        mutableStateOf(
+            try { gson.fromJson<List<String>>(prefManager.myPrefs.omniHiddenRowsJson ?: "[]", stringListType)?.toSet() ?: emptySet() }
+            catch (_: Exception) { emptySet() }
+        )
+    }
+    var showManageRowsDialog by remember { mutableStateOf(false) }
+    // Channel whose long-press menu is open, and the list it was opened from (for Move Left/Right)
+    var actionMenuChannel by remember { mutableStateOf<OmniChannel?>(null) }
+    var actionMenuList by remember { mutableStateOf<List<OmniChannel>>(emptyList()) }
+
+    fun onFavoritesChanged() {
+        favoritesVersion++
+        if (currentServer.url == FAVORITES_SERVER_URL) favoriteRefreshTick++
+    }
+
+    fun saveHomeRowPrefs() {
+        prefManager.myPrefs.omniHomeRowOrderJson = gson.toJson(homeRowOrder)
+        prefManager.myPrefs.omniHiddenRowsJson = gson.toJson(hiddenHomeRows.toList())
+        prefManager.savePreferences()
+    }
 
     LaunchedEffect(currentServer) {
         hasAutoplayed = false
@@ -242,6 +276,41 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
 
     val filteredChannels = remember(channels, searchQuery, selectedCategories, selectedLanguages, freeOnly) {
         filterChannelList(channels)
+    }
+
+    /** Plays [list][index]; [list] becomes the player's channel list (used for channel up/down). */
+    fun playChannelFromList(list: List<OmniChannel>, index: Int) {
+        val channel = list.getOrNull(index) ?: return
+        prefManager.myPrefs.currChannelName = channel.name
+        prefManager.myPrefs.currChannelUrl = channel.url ?: channel.m3u8Url ?: channel.mpdUrl
+        prefManager.savePreferences()
+        if (freeJioCatchup) {
+            catchupChannelTarget = channel
+            return
+        }
+        OmniDataManager.currentChannelList = list
+        if (PlayerCommandBus.isInPipMode) {
+            try {
+                PlayerCommandBus.requestClosePip()
+            } catch (_: Exception) {
+            }
+        }
+        val intent = Intent(context, OmniPlayerActivity::class.java).apply {
+            putExtra("channel_index", index)
+        }
+        context.startActivity(intent)
+    }
+
+    // Favorites in the user's order, resolved against the full channel list
+    val orderedFavoriteChannels = remember(fullChannelList, channels, favoritesVersion) {
+        // fullChannelList can be empty after a manual retry (which only sets `channels`)
+        favoritesStore.orderedChannels(fullChannelList.ifEmpty { channels })
+    }
+
+    val homeRows = remember(filteredChannels, orderedFavoriteChannels, homeRowOrder, hiddenHomeRows, searchQuery) {
+        val favs = if (searchQuery.isEmpty()) orderedFavoriteChannels
+        else orderedFavoriteChannels.filter { it.name?.contains(searchQuery, ignoreCase = true) == true }
+        OmniHomeRows.build(filteredChannels, favs, homeRowOrder, hiddenHomeRows)
     }
 
     fun triggerAutoplay(rawChannelList: List<OmniChannel>) {
@@ -298,8 +367,8 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
             }
             val favs = favoritesStore.load()
             if (fullChannelList.isNotEmpty()) {
-                val favMap = favs.associateBy { it.name }
-                channels = fullChannelList.filter { favMap.containsKey(it.name) }
+                // Keep the user's favorite order (not the server's channel order)
+                channels = OmniFavoritesStore.orderFavorites(favs, fullChannelList)
             } else {
                 channels = favs.map { fav ->
                     OmniChannel(
@@ -537,6 +606,21 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                         val columnLabel = if (gridColumnCount <= 0) "Auto" else "$gridColumnCount"
                         OmniSettingsActionItem("Grid Columns: $columnLabel", Icons.Default.ViewModule, enabled = true) {
                             showGridColumnDialog = true
+                        }
+                    }
+
+                    item {
+                        val layoutLabel = if (layoutMode == "rows") "Rows" else "Grid"
+                        OmniSettingsActionItem("Layout: $layoutLabel", Icons.Default.ViewAgenda, enabled = true) {
+                            layoutMode = if (layoutMode == "rows") "grid" else "rows"
+                            prefManager.myPrefs.omniLayoutMode = layoutMode
+                            prefManager.savePreferences()
+                        }
+                    }
+
+                    item {
+                        OmniSettingsActionItem("Manage Home Rows", Icons.Default.Reorder, enabled = layoutMode == "rows") {
+                            showManageRowsDialog = true
                         }
                     }
 
@@ -1067,67 +1151,61 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     }
                 }
                 else -> {
-                    val currentFavorites = remember(favoriteRefreshTick) {
+                    val currentFavorites = remember(favoritesVersion) {
                         favoritesStore.load().map { it.name }.toSet()
                     }
 
-                    LazyVerticalGrid(
-                        columns = if (gridColumnCount > 0) {
-                            GridCells.Fixed(gridColumnCount)
-                        } else {
-                            GridCells.Adaptive(minSize = if (isTv) 112.dp else 100.dp)
-                        },
-                        contentPadding = PaddingValues(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        itemsIndexed(filteredChannels) { index, channel ->
-                            val isFav = currentFavorites.contains(channel.name)
-                            OmniChannelGridItem(
-                                channel = channel,
-                                isFavorite = isFav,
-                                modifier = if (index == 0) Modifier.focusRequester(
-                                    firstChannelFocusRequester
-                                ) else Modifier,
-                                onSelected = {
-                                    prefManager.myPrefs.currChannelName = channel.name
-                                    prefManager.myPrefs.currChannelUrl =
-                                        channel.url ?: channel.m3u8Url ?: channel.mpdUrl
-                                    prefManager.savePreferences()
-                                    if (freeJioCatchup) {
-                                        catchupChannelTarget = channel
-                                    } else {
-                                        OmniDataManager.currentChannelList =
-                                            filteredChannels
-                                        if (PlayerCommandBus.isInPipMode) {
-                                            try {
-                                                PlayerCommandBus.requestClosePip()
-                                            } catch (_: Exception) {
+                    if (layoutMode == "rows" && currentServer.url != FAVORITES_SERVER_URL) {
+                        OmniHomeRowsView(
+                            rows = homeRows,
+                            favoriteNames = currentFavorites,
+                            isTv = isTv,
+                            firstItemFocusRequester = firstChannelFocusRequester,
+                            onPlay = { rowChannels, index -> playChannelFromList(rowChannels, index) },
+                            onLongPress = { channel, row ->
+                                actionMenuList = row.channels
+                                actionMenuChannel = channel
+                            }
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = if (gridColumnCount > 0) {
+                                GridCells.Fixed(gridColumnCount)
+                            } else {
+                                GridCells.Adaptive(minSize = if (isTv) 112.dp else 100.dp)
+                            },
+                            contentPadding = PaddingValues(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemsIndexed(filteredChannels) { index, channel ->
+                                val isFav = currentFavorites.contains(channel.name)
+                                OmniChannelGridItem(
+                                    channel = channel,
+                                    isFavorite = isFav,
+                                    modifier = if (index == 0) Modifier.focusRequester(
+                                        firstChannelFocusRequester
+                                    ) else Modifier,
+                                    onSelected = { playChannelFromList(filteredChannels, index) },
+                                    onLongClick = {
+                                        if (currentServer.url == FAVORITES_SERVER_URL) {
+                                            // Favorites view: open menu so channels can be reordered
+                                            actionMenuList = filteredChannels
+                                            actionMenuChannel = channel
+                                        } else {
+                                            val isFavNow = favoritesStore.load().any { it.name == channel.name }
+                                            if (isFavNow) {
+                                                favoritesStore.remove(channel.name ?: "")
+                                                Toast.makeText(context, "${channel.name} - removed from Favorites", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                favoritesStore.add(channel)
+                                                Toast.makeText(context, "${channel.name} - added to Favorites", Toast.LENGTH_SHORT).show()
                                             }
+                                            favoritesVersion++
                                         }
-                                        val intent =
-                                            Intent(context, OmniPlayerActivity::class.java).apply {
-                                                putExtra("channel_index", index)
-                                            }
-                                        context.startActivity(intent)
                                     }
-                                },
-                                onLongClick = {
-                                    val isFav = favoritesStore.load().any { it.name == channel.name }
-
-                                    if (isFav) {
-                                        favoritesStore.remove(channel.name ?: "")
-                                        Toast.makeText(context, "${channel.name} - removed from Favorites", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        favoritesStore.add(channel)
-                                        Toast.makeText(context, "${channel.name} - added to Favorites", Toast.LENGTH_SHORT).show()
-                                    }
-
-                                    if (currentServer.url == FAVORITES_SERVER_URL) {
-                                        favoriteRefreshTick++
-                                    }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }
@@ -1157,6 +1235,69 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                 filteredChannels = filteredChannels
             )
         }
+    }
+
+    // Channel long-press menu (rows layout and Favorites view)
+    actionMenuChannel?.let { target ->
+        val favEntries = remember(target, favoritesVersion) { favoritesStore.load() }
+        val favIndex = favEntries.indexOfFirst { it.name == target.name }
+        OmniChannelActionsDialog(
+            channel = target,
+            isFavorite = favIndex >= 0,
+            canMoveLeft = favIndex > 0,
+            canMoveRight = favIndex >= 0 && favIndex < favEntries.lastIndex,
+            onDismiss = { actionMenuChannel = null },
+            onPlay = {
+                actionMenuChannel = null
+                val index = actionMenuList.indexOfFirst { it.name == target.name }
+                if (index >= 0) playChannelFromList(actionMenuList, index)
+                else playChannelFromList(listOf(target), 0)
+            },
+            onToggleFavorite = {
+                if (favIndex >= 0) {
+                    favoritesStore.remove(target.name ?: "")
+                    Toast.makeText(context, "${target.name} - removed from Favorites", Toast.LENGTH_SHORT).show()
+                } else {
+                    favoritesStore.add(target)
+                    Toast.makeText(context, "${target.name} - added to Favorites", Toast.LENGTH_SHORT).show()
+                }
+                actionMenuChannel = null
+                onFavoritesChanged()
+            },
+            onMove = { delta ->
+                // Dialog stays open so the user can press Move repeatedly
+                favoritesStore.move(target.name ?: "", delta)
+                onFavoritesChanged()
+            }
+        )
+    }
+
+    // Manage home rows dialog
+    if (showManageRowsDialog) {
+        val allRows = remember(filteredChannels, orderedFavoriteChannels) {
+            OmniHomeRows.build(filteredChannels, orderedFavoriteChannels, emptyList(), emptySet())
+        }
+        val titles = allRows.associate { it.key to it.title }
+        val fullOrder = OmniHomeRows.resolveOrder(homeRowOrder, allRows.map { it.key })
+        OmniManageRowsDialog(
+            order = fullOrder,
+            titles = titles,
+            hidden = hiddenHomeRows,
+            onMove = { key, delta ->
+                homeRowOrder = OmniHomeRows.move(fullOrder, key, delta)
+                saveHomeRowPrefs()
+            },
+            onToggleHidden = { key ->
+                hiddenHomeRows = if (key in hiddenHomeRows) hiddenHomeRows - key else hiddenHomeRows + key
+                saveHomeRowPrefs()
+            },
+            onReset = {
+                homeRowOrder = emptyList()
+                hiddenHomeRows = emptySet()
+                saveHomeRowPrefs()
+            },
+            onDismiss = { showManageRowsDialog = false }
+        )
     }
 
     // Category Filter Dialog
