@@ -93,6 +93,7 @@ import com.skylake.skytv.jgorunner.data.SkySharedPref
 import com.skylake.skytv.jgorunner.ui.components.BackupDialog
 import com.skylake.skytv.jgorunner.ui.components.JTVModeSelectorPopup
 import com.skylake.skytv.jgorunner.ui.components.JTVUISelectorPopup
+import com.skylake.skytv.jgorunner.ui.components.JTVThemeSelectorPopup
 import com.skylake.skytv.jgorunner.ui.components.ModeSelectionDialog
 import com.skylake.skytv.jgorunner.ui.components.restoreBackup
 import kotlin.system.exitProcess
@@ -149,9 +150,10 @@ fun SettingsScreen(
     var isSwitchOnCheckForUpdate by remember {
         mutableStateOf(preferenceManager.myPrefs.enableAutoUpdate)
     }
-    var isSwitchDarkMode by remember {
-        mutableStateOf(preferenceManager.myPrefs.darkMODE)
+    var themeModeState by remember {
+        mutableIntStateOf(preferenceManager.myPrefs.themeMode)
     }
+    var showThemeDialog by remember { mutableStateOf(false) }
     var selectedIPTVTime by remember {
         mutableIntStateOf(preferenceManager.myPrefs.iptvLaunchCountdown)
     }
@@ -216,8 +218,8 @@ fun SettingsScreen(
         applySettings()
     }
 
-    LaunchedEffect(isSwitchDarkMode) {
-        preferenceManager.myPrefs.darkMODE = isSwitchDarkMode
+    LaunchedEffect(themeModeState) {
+        preferenceManager.myPrefs.themeMode = themeModeState
         applySettings()
     }
 
@@ -499,11 +501,12 @@ fun SettingsScreen(
             }
 
             item {
-                SettingSwitchItem(icon = Icons.Filled.DarkMode,
-                    title = "Always Dark Mode",
-                    subtitle = "Toggle between dark and auto",
-                    isChecked = isSwitchDarkMode,
-                    onCheckedChange = { isChecked -> isSwitchDarkMode = isChecked })
+                SettingItem(
+                    icon = Icons.Filled.DarkMode,
+                    title = "Theme Mode : Dark Mode",
+                    subtitle = "Always on Dark Mode",
+                    onClick = { showThemeDialog = true }
+                )
             }
 
             item {
@@ -720,6 +723,19 @@ fun SettingsScreen(
             showOpUIDialog = false
         }
     )
+
+//    JTVThemeSelectorPopup(
+//        context = context,
+//        isVisible = showThemeDialog,
+//        preferenceManager = preferenceManager,
+//        onThemeSelected = { newMode ->
+//            themeModeState = newMode
+//            showThemeDialog = false
+//        },
+//        onDismiss = {
+//            showThemeDialog = false
+//        }
+//    )
 
     if (showHTTPSWarningDialog) {
         AlertDialog(

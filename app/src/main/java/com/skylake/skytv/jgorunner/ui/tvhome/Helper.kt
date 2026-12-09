@@ -16,7 +16,7 @@ object Helper {
     private const val EXPERT_MODE = 1
 
     fun setEasyMode(context: Context) {
-        val preferenceManager = SkySharedPref(context)
+        val preferenceManager = SkySharedPref.getInstance(context)
         Toast.makeText(context, "Setting operation mode to SIMPLE", Toast.LENGTH_SHORT).show()
         Toast.makeText(context, "Restart JTV-Go App", Toast.LENGTH_LONG).show()
         Log.d(TAG, "Setting operation mode to SIMPLE")
@@ -35,7 +35,7 @@ object Helper {
     }
 
     fun setExpertMode(context: Context) {
-        val preferenceManager = SkySharedPref(context)
+        val preferenceManager = SkySharedPref.getInstance(context)
         Toast.makeText(context, "Setting operation mode to EXPERT", Toast.LENGTH_SHORT).show()
         Log.d(TAG, "Setting operation mode to EXPERT")
 
@@ -46,7 +46,7 @@ object Helper {
     }
 
     fun setUI0Mode(context: Context) {
-        val preferenceManager = SkySharedPref(context)
+        val preferenceManager = SkySharedPref.getInstance(context)
         Toast.makeText(context, "Setting operation UI to Omni UI", Toast.LENGTH_SHORT).show()
         Log.d(TAG, "Setting operation UI to Omni UI")
 
@@ -59,7 +59,7 @@ object Helper {
     }
 
     fun setUI1Mode(context: Context) {
-        val preferenceManager = SkySharedPref(context)
+        val preferenceManager = SkySharedPref.getInstance(context)
         Toast.makeText(context, "Setting operation UI to Legacy TV UI", Toast.LENGTH_SHORT).show()
         Log.d(TAG, "Setting operation UI to Legacy TV UI")
 

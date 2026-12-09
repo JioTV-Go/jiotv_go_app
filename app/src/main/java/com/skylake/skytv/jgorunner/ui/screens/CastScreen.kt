@@ -167,7 +167,9 @@ fun CastScreen(context: Context, viewURL: String = "http://localhost:5350") {
                             isSessionConnected = { isSessionConnected.value },
                             onProcessingChange = { isProcessing.value = it }
                         )
-                        loadUrl(viewURL)
+                        val skyPref = SkySharedPref.getInstance(context)
+                        val effectiveUrl = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(viewURL, skyPref.myPrefs.isHTTPS)
+                        loadUrl(effectiveUrl)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -184,6 +186,15 @@ private class CustomWebViewClient(
     private val TAG = "CustomWebViewClient"
     private val TAG2 = "CastScreen-JGX"
     private var initURL: String? = null
+
+    @SuppressLint("WebViewClientOnReceivedSslError")
+    override fun onReceivedSslError(
+        view: WebView?,
+        handler: android.webkit.SslErrorHandler?,
+        error: android.net.http.SslError?
+    ) {
+        handler?.proceed()
+    }
 
     @RequiresApi(Build.VERSION_CODES.M)
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {

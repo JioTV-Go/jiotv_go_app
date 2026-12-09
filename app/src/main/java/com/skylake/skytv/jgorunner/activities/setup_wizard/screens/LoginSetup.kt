@@ -58,6 +58,7 @@ import com.skylake.skytv.jgorunner.services.BinaryService
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.File
+import com.skylake.skytv.jgorunner.utils.applyTrustAllSslIfHttps
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -105,7 +106,8 @@ fun LoginSetup(
     val focusRequesterPhone = remember { FocusRequester() }
     val focusRequesterOtp = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    val baseURL = "http://localhost:${preferenceManager.myPrefs.jtvGoServerPort}"
+//    val baseURL = "http://localhost:${preferenceManager.myPrefs.jtvGoServerPort}"
+    val baseURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:${preferenceManager.myPrefs.jtvGoServerPort}"
 
     var uiMessage by remember { mutableStateOf<String?>("Checking server status...") }
     var isServerRunning by remember { mutableStateOf(false) }
@@ -424,6 +426,7 @@ private fun sendOtp(
         try {
             val url = URL("$baseURL/login/sendOTP")
             val conn = url.openConnection() as HttpURLConnection
+            conn.applyTrustAllSslIfHttps()
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
             conn.doOutput = true
@@ -468,6 +471,7 @@ private fun verifyOtpAndProceed(
         try {
             val url = URL("$baseURL/login/verifyOTP")
             val conn = url.openConnection() as HttpURLConnection
+            conn.applyTrustAllSslIfHttps()
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
             conn.doOutput = true
@@ -507,6 +511,7 @@ private fun checkServerStatus(
     Executors.newSingleThreadExecutor().execute {
         try {
             val conn = URL(url).openConnection() as HttpURLConnection
+            conn.applyTrustAllSslIfHttps()
             conn.requestMethod = "GET"
             conn.connectTimeout = 3000
             conn.readTimeout = 3000

@@ -49,7 +49,7 @@ class LandingPage : ComponentActivity() {
         val prefManager = SkySharedPref.getInstance(this)
 
         setContent {
-            JGOTheme(themeOverride = prefManager.myPrefs.darkMODE) {
+            JGOTheme(themeMode = prefManager.myPrefs.themeMode) {
                 LandingPageScreen(
                     context = this@LandingPage,
                     onNavigate = { title -> currentScreen = title },

@@ -43,6 +43,7 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import com.skylake.skytv.jgorunner.BuildConfig
 import com.skylake.skytv.jgorunner.activities.setup_wizard.SetupWizardActivity
 import com.skylake.skytv.jgorunner.core.checkServerStatus
@@ -50,6 +51,7 @@ import com.skylake.skytv.jgorunner.core.data.JTVConfigurationManager
 import com.skylake.skytv.jgorunner.core.execution.runBinary
 import com.skylake.skytv.jgorunner.core.execution.stopBinary
 import com.skylake.skytv.jgorunner.core.update.ApplicationUpdater
+import com.skylake.skytv.jgorunner.core.update.ApplicationUpdater.ENABLE_UPDATE_CHECK_IN_DEBUG
 import com.skylake.skytv.jgorunner.core.update.BinaryUpdater
 import com.skylake.skytv.jgorunner.core.update.DownloadModelNew
 import com.skylake.skytv.jgorunner.core.update.DownloadProgress
@@ -60,6 +62,7 @@ import com.skylake.skytv.jgorunner.services.BinaryService
 import com.skylake.skytv.jgorunner.services.player.LandingPage
 import com.skylake.skytv.jgorunner.ui.components.BottomNavigationBar
 import com.skylake.skytv.jgorunner.ui.components.CustPopup
+import com.skylake.skytv.jgorunner.ui.components.ExitAppDialog
 import com.skylake.skytv.jgorunner.ui.components.JTVModeSelectorPopup
 import com.skylake.skytv.jgorunner.ui.components.LoginPopup
 import com.skylake.skytv.jgorunner.ui.components.ProgressPopup
@@ -115,6 +118,7 @@ class MainActivity : FragmentActivity() {
     private var showOverlayPermissionPopup by mutableStateOf(false)
 
     private var showRedirectPopup by mutableStateOf(false)
+    private var showExitAppDialog by mutableStateOf(false)
     private var shouldLaunchIPTV by mutableStateOf(false)
     private var countdownJob: Job? = null
 
@@ -123,24 +127,17 @@ class MainActivity : FragmentActivity() {
 
     private var showOperationDialog by mutableStateOf(false)
 
-    var isSwitchDarkMode by mutableStateOf(false)
+    var isSwitchDarkMode by mutableIntStateOf(1)
 
     override fun onStart() {
         super.onStart()
-        runOnceAfterAppUpgrade()
         preferenceManager = SkySharedPref.getInstance(this)
         BinaryUpdater.init(this)
 
-// DEL----------------------------------------------------------
-//        val intent = Intent(this, SetupWizardActivity::class.java)
-//        this.startActivity(intent)
-//        currentScreen = "Debug"
-
-//        preferenceManager.myPrefs.operationUI = 999
-//        preferenceManager.myPrefs.setupPending = true
-//        preferenceManager.savePreferences()
-
-// DEL----------------------------------------------------------
+        lifecycleScope.launch(Dispatchers.IO) {
+            runOnceAfterAppUpgrade()
+            JTVConfigurationManager.getInstance(applicationContext).saveJTVConfiguration()
+        }
 
         val appPackageName = preferenceManager.myPrefs.iptvAppPackageName
 
@@ -160,15 +157,12 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        if (preferenceManager.myPrefs.jtvGoBinaryVersion?.contains(
-                "develop",
-                ignoreCase = true
-            ) == true
-        ) {
-            preferenceManager.myPrefs.preRelease = true
-            preferenceManager.savePreferences()
-        } else {
-            preferenceManager.myPrefs.preRelease = false
+        val isDevVersion = preferenceManager.myPrefs.jtvGoBinaryVersion?.contains(
+            "develop",
+            ignoreCase = true
+        ) == true
+        if (preferenceManager.myPrefs.preRelease != isDevVersion) {
+            preferenceManager.myPrefs.preRelease = isDevVersion
             preferenceManager.savePreferences()
         }
 
@@ -192,7 +186,6 @@ class MainActivity : FragmentActivity() {
             preferenceManager.savePreferences()
         }
 
-        JTVConfigurationManager.getInstance(this).saveJTVConfiguration()
         isServerRunning = BinaryService.isRunning
 
         if (preferenceManager.myPrefs.setupPending &&
@@ -227,8 +220,6 @@ class MainActivity : FragmentActivity() {
                 showOpUIDialog = true
             }
         }
-
-
 
         if (isServerRunning) {
             BinaryService.instance?.binaryOutput?.observe(this) {
@@ -300,6 +291,7 @@ class MainActivity : FragmentActivity() {
                 filterLX = backupPrefs.filterLX,
                 filterCX = backupPrefs.filterCX,
                 operationMODE = backupPrefs.operationMODE,
+                themeMode = backupPrefs.themeMode,
                 darkMODE = backupPrefs.darkMODE,
                 filterLI = backupPrefs.filterLI,
                 filterCI = backupPrefs.filterCI,
@@ -343,7 +335,7 @@ class MainActivity : FragmentActivity() {
         requestNotificationPermissions()
         preferenceManager = SkySharedPref.getInstance(this)
 
-        isSwitchDarkMode = preferenceManager.myPrefs.darkMODE
+        isSwitchDarkMode = preferenceManager.myPrefs.themeMode
 
         isSwitchOnForAutoStartForeground = preferenceManager.myPrefs.autoStartOnBootForeground
         if (!checkOverlayPermission() && isSwitchOnForAutoStartForeground) {
@@ -384,15 +376,17 @@ class MainActivity : FragmentActivity() {
 
 //        CastManager.init(this)
 
-        val sharedPref = getSharedPreferences("channel_cache", MODE_PRIVATE)
-        try {
-            with(sharedPref.edit()) {
-                remove("channels_json")
-                apply()
-                Log.d("DIXf", "Cleared channel cache")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val sharedPref = getSharedPreferences("channel_cache", MODE_PRIVATE)
+            try {
+                with(sharedPref.edit()) {
+                    remove("channels_json")
+                    apply()
+                    Log.d("DIXf", "Cleared channel cache")
+                }
+            } catch (e: Exception) {
+                Log.e("DIXf", "Error message", e)
             }
-        } catch (e: Exception) {
-            Log.e("DIXf", "Error message", e)
         }
 
 
@@ -400,7 +394,7 @@ class MainActivity : FragmentActivity() {
         onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         setContent {
-            JGOTheme(themeOverride = isSwitchDarkMode) {
+            JGOTheme(themeMode = isSwitchDarkMode) {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     bottomBar = {
@@ -528,7 +522,12 @@ class MainActivity : FragmentActivity() {
                                 OmniMainScreen(
                                     context = this@MainActivity,
                                     onNavigate = { title ->
-                                        currentScreen = if (title == "back") "Home" else title
+                                        if (title == "HomeWithExitDialog") {
+                                            currentScreen = "Home"
+                                            showExitAppDialog = true
+                                        } else {
+                                            currentScreen = if (title == "back") "Home" else title
+                                        }
                                     }
                                 )
                             }
@@ -679,6 +678,18 @@ class MainActivity : FragmentActivity() {
                             }
                         )
 
+                        ExitAppDialog(
+                            isVisible = showExitAppDialog,
+                            countdownSeconds = 3,
+                            onCancel = {
+                                showExitAppDialog = false
+                            },
+                            onConfirmExit = {
+                                showExitAppDialog = false
+                                finish()
+                            }
+                        )
+
 
                     }
                 }
@@ -740,6 +751,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun checkForUpdates(forceCheck: Boolean = false) {
+        if (BuildConfig.DEBUG && !ENABLE_UPDATE_CHECK_IN_DEBUG) {
+            if (!forceCheck) {
+                Log.d(TAG, "Update check on startup skipped in DEBUG build (ENABLE_UPDATE_CHECK_IN_DEBUG = false)")
+                return
+            }
+        }
+
         // Binary update check
         CoroutineScope(Dispatchers.IO).launch {
             val currentBinaryVersion = preferenceManager.myPrefs.jtvGoBinaryVersion

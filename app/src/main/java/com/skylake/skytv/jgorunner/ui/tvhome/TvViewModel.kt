@@ -26,9 +26,8 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
     private val channelCachePrefs = application.getSharedPreferences("channel_cache", Context.MODE_PRIVATE)
     private val gson = Gson()
 
-    val localPort = preferenceManager.myPrefs.jtvGoServerPort
-//    val basefinURL = "http://localhost:$localPort"
-    val basefinURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPort"
+    val localPort get() = preferenceManager.myPrefs.jtvGoServerPort
+    val basefinURL get() = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPort"
 
     private val _allChannels = MutableStateFlow<List<Channel>>(emptyList())
     val allChannels: StateFlow<List<Channel>> = _allChannels.asStateFlow()

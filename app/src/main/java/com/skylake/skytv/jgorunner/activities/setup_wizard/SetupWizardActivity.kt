@@ -35,7 +35,7 @@ class SetupWizardActivity : ComponentActivity() {
         val prefManager = SkySharedPref.getInstance(this)
 
         setContent {
-            JGOTheme(themeOverride = prefManager.myPrefs.darkMODE) {
+            JGOTheme(themeMode = prefManager.myPrefs.themeMode) {
                 InitialSetupWizard(
                     preferenceManager = prefManager
                 )

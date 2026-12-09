@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.core.content.edit
 import com.google.gson.Gson
 import kotlinx.coroutines.*
+import com.skylake.skytv.jgorunner.utils.applyTrustAllSslIfHttps
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Calendar
@@ -19,6 +20,7 @@ object ChannelUtils {
             withContext(Dispatchers.IO) {
                 val url = URL(urlString)
                 val connection = url.openConnection() as HttpURLConnection
+                connection.applyTrustAllSslIfHttps()
                 connection.requestMethod = "GET"
                 connection.connectTimeout = 5000
                 connection.readTimeout = 5000
@@ -62,8 +64,11 @@ object ChannelUtils {
     suspend fun fetchEpg(urlString: String): EpgProgram? {
         return withContext(Dispatchers.IO) {
             try {
-//                Log.d("EPG_URL", urlString)
-                val json = URL(urlString).readText()
+                val connection = URL(urlString).openConnection() as HttpURLConnection
+                connection.applyTrustAllSslIfHttps()
+                connection.connectTimeout = 5000
+                connection.readTimeout = 5000
+                val json = connection.inputStream.bufferedReader().readText()
                 val epgResponse = Gson().fromJson(json, EpgResponse::class.java)
 
                 val currentTime = Calendar.getInstance(TimeZone.getTimeZone("UTC")).timeInMillis

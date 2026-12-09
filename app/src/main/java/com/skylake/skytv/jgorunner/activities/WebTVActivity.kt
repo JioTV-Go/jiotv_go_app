@@ -380,6 +380,15 @@ class WebPlayerActivity : ComponentActivity() {
 //            return false
 //        }
 
+        @SuppressLint("WebViewClientOnReceivedSslError")
+        override fun onReceivedSslError(
+            view: WebView?,
+            handler: android.webkit.SslErrorHandler?,
+            error: android.net.http.SslError?
+        ) {
+            handler?.proceed()
+        }
+
         @Deprecated("Deprecated in Java")
         override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
 
@@ -412,7 +421,15 @@ class WebPlayerActivity : ComponentActivity() {
 
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            if (prefManager.myPrefs.darkMODE) {
+            val isDark = when (prefManager.myPrefs.themeMode) {
+                1 -> true
+                2 -> false
+                else -> {
+                    val currentNightMode = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+                    currentNightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                }
+            }
+            if (isDark) {
                 setDarkTheme()
             }
             loadingSpinner!!.visibility = View.VISIBLE

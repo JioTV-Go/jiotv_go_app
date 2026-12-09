@@ -49,7 +49,7 @@ class ExoPlayJet : ComponentActivity() {
         applyImmersive(this)
 
         setContent {
-            JGOTheme(themeOverride = prefManager.myPrefs.darkMODE) {
+            JGOTheme(themeMode = prefManager.myPrefs.themeMode) {
                 ExoPlayJetScreen(
                     preferenceManager = prefManager,
                     videoUrl = videoUrlState,
@@ -140,9 +140,10 @@ class ExoPlayJet : ComponentActivity() {
         channelListState = parsed.channelList
         currentChannelIndexState = parsed.currentChannelIndex
 
+        val isHttps = prefManager.myPrefs.isHTTPS
         if (!parsed.channelList.isNullOrEmpty() && parsed.currentChannelIndex in parsed.channelList.indices) {
             val cur = parsed.channelList[parsed.currentChannelIndex]
-            videoUrlState = cur.videoUrl ?: videoUrlState
+            videoUrlState = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(cur.videoUrl ?: videoUrlState, isHttps)
             logoUrlState = cur.logoUrl ?: logoUrlState
             channelNameState = cur.channelName ?: channelNameState
             Log.d(
@@ -150,8 +151,8 @@ class ExoPlayJet : ComponentActivity() {
                 "Loaded channel from list: $channelNameState at index $currentChannelIndexState"
             )
         } else {
-            videoUrlState = parsed.videoUrl ?: videoUrlState
-            keyUrlState = parsed.keyUrl ?: keyUrlState
+            videoUrlState = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(parsed.videoUrl ?: videoUrlState, isHttps)
+            keyUrlState = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(parsed.keyUrl ?: keyUrlState, isHttps)
             logoUrlState = parsed.logoUrl ?: logoUrlState
             channelNameState = parsed.channelName ?: channelNameState
             Log.d(tag, "Loaded channel from direct intent extras: $channelNameState")

@@ -103,7 +103,7 @@ fun HomeScreen(
     fun updateURL(url: String): String {
         return url.replace(regex) { matchResult ->
             val port = matchResult.groups[1]?.value ?: ""
-            "http://localhost$port"
+            "$isHTTPS://localhost$port"
         }.replace("/playlist.m3u", "")
     }
     val baseUrl = updateURL(publicJTVServerURL)

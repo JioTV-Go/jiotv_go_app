@@ -28,8 +28,8 @@ class AppListActivity : ComponentActivity() {
         preferenceManager = SkySharedPref.getInstance(this)
 
         setContent {
-            val isDarkMode = preferenceManager.myPrefs.darkMODE
-            JGOTheme(themeOverride = isDarkMode) {
+            val themeMode = preferenceManager.myPrefs.themeMode
+            JGOTheme(themeMode = themeMode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
                         topBar = { AppListTopBar(onBack = { finish() }) }

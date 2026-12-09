@@ -45,7 +45,7 @@ fun ProcessingDialogExp(
             try {
                 // Fetch the M3U file
                 val response = withContext(Dispatchers.IO) {
-                    val client = OkHttpClient()
+                    val client = com.skylake.skytv.jgorunner.ui.screens.getSharedOkHttpClient(context)
                     val request = Request.Builder().url(m3uUrl).build()
                     Log.d("ProcessingDialog", "Fetching M3U file from URL...")
                     client.newCall(request).execute()
