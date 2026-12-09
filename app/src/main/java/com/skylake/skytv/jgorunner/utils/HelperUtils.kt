@@ -111,6 +111,45 @@ fun withQuality(context: Context, chURL: String, logIT: Boolean = false): String
     return videoUrl
 }
 
+fun ensureCorrectScheme(url: String?, isHTTPS: Boolean): String? {
+    if (url.isNullOrBlank()) return url
+    val isLocal = url.contains("127.0.0.1") || url.contains("localhost")
+    if (!isLocal) return url
+    return if (isHTTPS) {
+        url.replace("http://", "https://")
+    } else {
+        url.replace("https://", "http://")
+    }
+}
+
+@JvmName("ensureCorrectSchemeNonNull")
+fun ensureCorrectScheme(url: String, isHTTPS: Boolean): String {
+    return ensureCorrectScheme(url as String?, isHTTPS) ?: url
+}
+
+fun java.net.HttpURLConnection.applyTrustAllSslIfHttps() {
+    if (this is javax.net.ssl.HttpsURLConnection) {
+        try {
+            val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(
+                @android.annotation.SuppressLint("CustomX509TrustManager")
+                object : javax.net.ssl.X509TrustManager {
+                    @android.annotation.SuppressLint("TrustAllX509TrustManager")
+                    override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+                    @android.annotation.SuppressLint("TrustAllX509TrustManager")
+                    override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+                    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+                }
+            )
+            val sslContext = javax.net.ssl.SSLContext.getInstance("TLS")
+            sslContext.init(null, trustAllCerts, java.security.SecureRandom())
+            this.sslSocketFactory = sslContext.socketFactory
+            this.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        } catch (e: Exception) {
+            Log.e("HelperUtils", "Failed to apply trust-all SSL to HttpsURLConnection", e)
+        }
+    }
+}
+
 fun normalizePlaybackUrl(
     context: Context,
     inputUrl: String,
@@ -122,10 +161,13 @@ fun normalizePlaybackUrl(
 
     if (url.isEmpty()) return url
 
+    val isHTTPS = skyPref.isHTTPS
+    url = ensureCorrectScheme(url, isHTTPS)
+
     val parsedForScheme = runCatching { Uri.parse(url) }.getOrNull()
     if (parsedForScheme != null && parsedForScheme.scheme.isNullOrEmpty()) {
 //        val base = "http://localhost:${skyPref.jtvGoServerPort}"
-        val base = "${if (skyPref.isHTTPS) "https" else "http"}://localhost:${skyPref.jtvGoServerPort}"
+        val base = "${if (isHTTPS) "https" else "http"}://localhost:${skyPref.jtvGoServerPort}"
         url = if (url.startsWith("/")) "$base$url" else "$base/$url"
     }
 

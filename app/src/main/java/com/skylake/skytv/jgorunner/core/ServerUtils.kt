@@ -4,31 +4,56 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.security.SecureRandom
-import javax.net.ssl.HttpsURLConnection
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import java.security.cert.X509Certificate
-import javax.net.ssl.HostnameVerifier
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.time.Duration.Companion.milliseconds
+
+object NetworkClientHolder {
+    private val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+    })
+
+    private val sslContext = SSLContext.getInstance("TLS").apply {
+        init(null, trustAllCerts, SecureRandom())
+    }
+
+    val unsafeOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as X509TrustManager)
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(1500, TimeUnit.MILLISECONDS)
+            .readTimeout(1500, TimeUnit.MILLISECONDS)
+            .callTimeout(3000, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+}
 
 suspend fun checkServerStatus(
     port: Int = 5350,
     onLoginSuccess: () -> Unit,
     onLoginFailure: () -> Unit,
     onServerDown: () -> Unit,
-    baseDelay: Long = 150L,
-    maxDelay: Long = 2000L,
-    maxAttempts: Int = 12,
+    baseDelay: Long = 100L,
+    maxDelay: Long = 1500L,
+    maxAttempts: Int = 10,
     isHTTPS: Boolean = false
 ) {
-    val basefinURL = "${if (isHTTPS) "https" else "http"}://localhost:$port/live/mpd/143"
-    val url = URL(basefinURL)
+    val scheme = if (isHTTPS) "https" else "http"
+    val primaryUrl = "$scheme://localhost:$port/channels"
+    val fallbackUrl = "$scheme://localhost:$port/live/mpd/143"
+    val client = NetworkClientHolder.unsafeOkHttpClient
+
     var lastResponseCode: Int? = null
     var retry500Count = 0
 
@@ -37,42 +62,52 @@ suspend fun checkServerStatus(
         return min(delay, maxDelay)
     }
 
+    fun executeCheck(url: String): Int? {
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .head()
+                .build()
+            client.newCall(request).execute().use { response ->
+                response.code
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     for (attempt in 0 until maxAttempts) {
         try {
-            Log.d("ServerLoginCheck", "Attempt #${attempt + 1}: Checking server status at $url")
-            val connection = (withContext(Dispatchers.IO) {
-                url.openConnection()
-            } as HttpURLConnection).apply {
+            Log.d("ServerLoginCheck", "Attempt #${attempt + 1}: Checking server status at $primaryUrl")
 
-                if (this is HttpsURLConnection) {
-                    val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
-                        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-                    })
-
-                    val sslContext = SSLContext.getInstance("TLS")
-                    sslContext.init(null, trustAllCerts, SecureRandom())
-                    this.sslSocketFactory = sslContext.socketFactory
-                    this.hostnameVerifier = HostnameVerifier { _, _ -> true }
-                }
-
-
-                requestMethod = "HEAD"
-                connectTimeout = 5000 // 5 seconds timeout
-                readTimeout = 5000 // 5 seconds timeout
+            var responseCode = withContext(Dispatchers.IO) {
+                executeCheck(primaryUrl)
             }
 
-            lastResponseCode = connection.responseCode
-            connection.disconnect()
+            if (responseCode == null || responseCode != 200) {
+                Log.d(
+                    "ServerLoginCheck",
+                    "Primary endpoint returned $responseCode. Trying fallback endpoint ($fallbackUrl)"
+                )
+                val fallbackCode = withContext(Dispatchers.IO) {
+                    executeCheck(fallbackUrl)
+                }
+                if (fallbackCode == 200) {
+                    responseCode = 200
+                } else if (fallbackCode != null) {
+                    responseCode = fallbackCode
+                }
+            }
 
-            when (lastResponseCode) {
-                HttpURLConnection.HTTP_OK -> {
-                    Log.d("ServerLoginCheck", "Server is up (Response Code: $lastResponseCode).")
+            lastResponseCode = responseCode
+
+            when (responseCode) {
+                200 -> {
+                    Log.d("ServerLoginCheck", "Server is up (Response Code: $responseCode).")
                     onLoginSuccess()
                     return
                 }
-                HttpURLConnection.HTTP_INTERNAL_ERROR -> {
+                500 -> {
                     retry500Count++
                     Log.w(
                         "ServerLoginCheck",
@@ -94,7 +129,7 @@ suspend fun checkServerStatus(
                     delay(delayDuration)
                 }
                 else -> {
-                    Log.w("ServerLoginCheck", "Unexpected Response Code: $lastResponseCode")
+                    Log.w("ServerLoginCheck", "Unexpected or null Response Code: $responseCode")
                 }
             }
         } catch (er: Exception) {
