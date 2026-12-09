@@ -60,16 +60,25 @@ class OmniRepository(private val context: Context) {
                         if (!cachedList.isNullOrEmpty()) {
                             LogCollector.log("OmniRepository: Loaded ${cachedList.size} channels from 6-hour cache (age: ${age / 1000}s)")
                             val normalizedList = cachedList.map { ch ->
+                                val isHls = ch.url?.endsWith(".m3u8", ignoreCase = true) == true ||
+                                        ch.m3u8Url?.endsWith(".m3u8", ignoreCase = true) == true ||
+                                        ch.url?.contains(".m3u8?", ignoreCase = true) == true
+                                val sanitizedMpd = if (isHls && ch.mpdUrl?.contains("/live/mpd/") == true) null else ch.mpdUrl
+                                val sanitizedLicense = if (isHls && ch.licenseUrl?.contains("/live/key/") == true) null else ch.licenseUrl
+
                                 ch.copy(
                                     url = ensureCorrectScheme(ch.url, isHttps),
                                     m3u8Url = ensureCorrectScheme(ch.m3u8Url, isHttps),
-                                    mpdUrl = ensureCorrectScheme(ch.mpdUrl, isHttps),
-                                    licenseUrl = ensureCorrectScheme(ch.licenseUrl, isHttps),
+                                    mpdUrl = ensureCorrectScheme(sanitizedMpd, isHttps),
+                                    licenseUrl = ensureCorrectScheme(sanitizedLicense, isHttps),
                                     logo = ensureCorrectScheme(ch.logo, isHttps)
                                 )
                             }
                             memoryCache = normalizedList
                             memoryCacheTimestamp = System.currentTimeMillis()
+                            try {
+                                cacheFile.writeText(Gson().toJson(normalizedList))
+                            } catch (_: Exception) {}
                             return@withContext normalizedList
                         }
                     } catch (e: Exception) {
@@ -254,14 +263,16 @@ class OmniRepository(private val context: Context) {
                            else if (streamUrl.contains("/play/")) streamUrl.substringBefore("/play/")
                            else localBaseUrl
 
+                val isHlsStream = streamUrl.endsWith(".m3u8", true) || streamUrl.contains(".m3u8?", true)
+
                 // Local JioTV Go binary MPD manifest endpoint is /live/mpd/{id} (NO .mpd extension!)
-                val derivedMpdUrl = if (isLocalJio && isLiveOrPlay) {
-                    "$base/live/mpd/$extractedId"
-                } else if (manifestType == "dash" || streamUrl.contains(".mpd", true)) {
+                val derivedMpdUrl = if (manifestType == "dash" || streamUrl.contains(".mpd", true)) {
                     streamUrl
+                } else if (isLocalJio && isLiveOrPlay && !isHlsStream) {
+                    "$base/live/mpd/$extractedId"
                 } else null
 
-                val derivedKeyUrl = licenseUrl ?: if (isLocalJio && isLiveOrPlay) {
+                val derivedKeyUrl = licenseUrl ?: if (isLocalJio && isLiveOrPlay && !isHlsStream) {
                     "$base/live/key/$extractedId"
                 } else null
 

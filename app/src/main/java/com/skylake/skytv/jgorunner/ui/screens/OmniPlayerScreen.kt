@@ -268,12 +268,12 @@ fun OmniPlayerScreen(
 
     var useDrm by remember(currentIndex) {
         val ch = activeList.getOrNull(currentIndex)
-        val isLocalJio = ch?.url?.contains("127.0.0.1") == true || ch?.url?.contains("localhost") == true
-        val hasSubscriptionInfo = activeList.any { it.requiresSubscription }
-        val needsDrm = if (isLocalJio) {
-            true
-        } else {
-            if (hasSubscriptionInfo) ch?.requiresSubscription == true else true
+        val needsDrm = when {
+            ch?.licenseUrl?.isNotBlank() == true -> true
+            ch?.mpdUrl?.contains(".mpd", ignoreCase = true) == true -> true
+            ch?.url?.endsWith(".m3u8", ignoreCase = true) == true -> false
+            ch?.m3u8Url?.endsWith(".m3u8", ignoreCase = true) == true -> false
+            else -> ch?.requiresSubscription == true
         }
         mutableStateOf(needsDrm)
     }
@@ -1268,6 +1268,11 @@ fun OmniPlayerOverlay(
     var currentPosition by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var isPlaying by remember { mutableStateOf(exoPlayer.isPlaying) }
+
+    val isMovieOrVod = remember(channel) {
+        val ch = channel ?: return@remember false
+        ch.name?.contains("[Catchup]", ignoreCase = true) == true || ch.url?.contains("/catchup/") == true
+    }
 
     LaunchedEffect(exoPlayer) {
         while (true) {

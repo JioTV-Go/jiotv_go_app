@@ -69,6 +69,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.google.gson.Gson
 import com.skylake.skytv.jgorunner.activities.OmniPlayerActivity
 import com.skylake.skytv.jgorunner.activities.WebPlayerActivity
@@ -1132,56 +1134,96 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     val itemMinSize = if (isTv) 112 else 118
                     val actualCols = if (gridColumnCount > 0) gridColumnCount else maxOf(1, (screenWidth - 16 + 6) / (itemMinSize + 6))
 
-                    LazyVerticalGrid(
-                        state = channelGridState,
-                        columns = if (gridColumnCount > 0) GridCells.Fixed(gridColumnCount) else GridCells.Adaptive(minSize = if (isTv) 112.dp else 118.dp),
-                        contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        itemsIndexed(
-                            items = filteredChannels,
-                            key = { index, channel -> channel.id ?: channel.name ?: index },
-                            contentType = { _, _ -> "channel_item" }
-                        ) { index, channel ->
-                            val isFav = channel.name != null && favoriteNames.contains(channel.name)
-                            val isLeftmost = (index % actualCols == 0)
-                            val targetIndex = lastFocusedChannelIndex.coerceAtMost(filteredChannels.lastIndex.coerceAtLeast(0))
-                            val isTargetFocusIndex = (index == targetIndex)
-
-                            OmniChannelGridItem(
-                                channel = channel, isFavorite = isFav,
-                                isLeftmost = isLeftmost,
-                                onLeftKey = { isSidebarVisible = true },
-                                onFocusGained = { lastFocusedChannelIndex = index },
-                                modifier = if (isTargetFocusIndex) Modifier.focusRequester(restoreChannelFocusRequester) else Modifier,
-                                onSelected = {
-                                    prefManager.myPrefs.currChannelName = channel.name
-                                    prefManager.myPrefs.currChannelUrl = channel.url ?: channel.m3u8Url ?: channel.mpdUrl
-                                    prefManager.savePreferences()
-                                    if (freeJioCatchup) {
-                                        catchupChannelTarget = channel
-                                    } else {
-                                        OmniDataManager.currentChannelList = filteredChannels
-                                        if (PlayerCommandBus.isInPipMode) {
-                                            try { PlayerCommandBus.requestClosePip() } catch (_: Exception) {}
-                                        }
-                                        val intent = Intent(context, OmniPlayerActivity::class.java).apply { putExtra("channel_index", index) }
-                                        context.startActivity(intent)
-                                    }
-                                },
-                                onLongClick = {
-                                    val favStatus = favoritesStore.load().any { it.name == channel.name }
-                                    if (favStatus) {
-                                        favoritesStore.remove(channel.name ?: "")
-                                        Toast.makeText(context, "${channel.name} - removed from Favorites", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        favoritesStore.add(channel)
-                                        Toast.makeText(context, "${channel.name} - added to Favorites", Toast.LENGTH_SHORT).show()
-                                    }
-                                    val updatedFavs = favoritesStore.load().map { it.name }.toSet()
-                                    viewModel.favoriteNames.value = updatedFavs
-                                    favoriteRefreshTick++
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        sidebarSelectedCategory?.let { categoryName ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = getCategoryIcon(categoryName),
+                                    contentDescription = categoryName,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = categoryName,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "${filteredChannels.size}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
                                 }
-                            )
+                            }
+                        }
+
+                        LazyVerticalGrid(
+                            state = channelGridState,
+                            columns = if (gridColumnCount > 0) GridCells.Fixed(gridColumnCount) else GridCells.Adaptive(minSize = if (isTv) 112.dp else 118.dp),
+                            contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            itemsIndexed(
+                                items = filteredChannels,
+                                key = { index, channel -> channel.id ?: channel.name ?: index },
+                                contentType = { _, _ -> "channel_item" }
+                            ) { index, channel ->
+                                val isFav = channel.name != null && favoriteNames.contains(channel.name)
+                                val isLeftmost = (index % actualCols == 0)
+                                val targetIndex = lastFocusedChannelIndex.coerceAtMost(filteredChannels.lastIndex.coerceAtLeast(0))
+                                val isTargetFocusIndex = (index == targetIndex)
+
+                                OmniChannelGridItem(
+                                    channel = channel, isFavorite = isFav,
+                                    isLeftmost = isLeftmost,
+                                    onLeftKey = { isSidebarVisible = true },
+                                    onFocusGained = { lastFocusedChannelIndex = index },
+                                    modifier = if (isTargetFocusIndex) Modifier.focusRequester(restoreChannelFocusRequester) else Modifier,
+                                    onSelected = {
+                                        prefManager.myPrefs.currChannelName = channel.name
+                                        prefManager.myPrefs.currChannelUrl = channel.url ?: channel.m3u8Url ?: channel.mpdUrl
+                                        prefManager.savePreferences()
+                                        if (freeJioCatchup) {
+                                            catchupChannelTarget = channel
+                                        } else {
+                                            OmniDataManager.currentChannelList = filteredChannels
+                                            val intent = Intent(context, OmniPlayerActivity::class.java).apply {
+                                                putExtra("channel_index", index)
+                                                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            context.startActivity(intent)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        val favStatus = favoritesStore.load().any { it.name == channel.name }
+                                        if (favStatus) {
+                                            favoritesStore.remove(channel.name ?: "")
+                                            Toast.makeText(context, "${channel.name} - removed from Favorites", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            favoritesStore.add(channel)
+                                            Toast.makeText(context, "${channel.name} - added to Favorites", Toast.LENGTH_SHORT).show()
+                                        }
+                                        val updatedFavs = favoritesStore.load().map { it.name }.toSet()
+                                        viewModel.favoriteNames.value = updatedFavs
+                                        favoriteRefreshTick++
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1485,7 +1527,16 @@ fun OmniCatchupOverlay(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                AsyncImage(model = channel.logo ?: "", contentDescription = null, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Fit)
+                val catchupLogoReq = remember(channel.logo) {
+                    if (channel.logo.isNullOrBlank()) null
+                    else ImageRequest.Builder(context)
+                        .data(channel.logo)
+                        .crossfade(true)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                }
+                AsyncImage(model = catchupLogoReq, contentDescription = channel.name, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Fit)
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = channel.name ?: "", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1606,6 +1657,16 @@ fun OmniChannelGridItem(
         } else url
     }
 
+    val logoReq = remember(logoUrl) {
+        if (logoUrl.isNullOrBlank()) null
+        else ImageRequest.Builder(context)
+            .data(logoUrl)
+            .crossfade(true)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
+
 
     Box(
         modifier = modifier
@@ -1672,8 +1733,8 @@ fun OmniChannelGridItem(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 AsyncImage(
-                    model = logoUrl,
-                    contentDescription = null,
+                    model = logoReq,
+                    contentDescription = channel.name,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1.6f)
@@ -2270,9 +2331,19 @@ fun OmniCatchupTile(
                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
             ) {
                 if (program.episodePoster.isNotBlank()) {
+                    val context = LocalContext.current
+                    val posterUrl = "$localBaseURL/jtvposter/${program.episodePoster}"
+                    val posterReq = remember(posterUrl) {
+                        ImageRequest.Builder(context)
+                            .data(posterUrl)
+                            .crossfade(true)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                    }
                     AsyncImage(
-                        model = "$localBaseURL/jtvposter/${program.episodePoster}",
-                        contentDescription = null,
+                        model = posterReq,
+                        contentDescription = program.showname,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )

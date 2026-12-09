@@ -77,7 +77,10 @@ class OmniPlayerActivity : ComponentActivity() {
                 runOnUiThread {
                     if (isInPictureInPictureMode) {
                         try {
-                            moveTaskToBack(false)
+                            val intent = Intent(this@OmniPlayerActivity, OmniPlayerActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            }
+                            startActivity(intent)
                         } catch (_: Exception) {}
                     }
                 }
@@ -125,19 +128,6 @@ class OmniPlayerActivity : ComponentActivity() {
 
         if (isInPictureInPictureMode) {
             if (prefManager.myPrefs.enablePip && !DeviceUtils.isTvDevice(this)) pipController.updatePipActionsIfAllowed()
-        } else {
-            if (prefManager.myPrefs.enablePip && !DeviceUtils.isTvDevice(this)) {
-                window.decorView.postDelayed({
-                    if (!this@OmniPlayerActivity.hasWindowFocus()) {
-                        PlayerCommandBus.requestStopPlayback()
-                        try {
-                            finishAndRemoveTask()
-                        } catch (_: Exception) {
-                            finish()
-                        }
-                    }
-                }, 120)
-            }
         }
     }
 
