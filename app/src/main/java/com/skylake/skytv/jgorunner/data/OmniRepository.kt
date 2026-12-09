@@ -7,22 +7,27 @@ import com.google.gson.reflect.TypeToken
 import com.skylake.skytv.jgorunner.ui.tvhome.OmniChannel
 import com.skylake.skytv.jgorunner.utils.LogCollector
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
+import com.skylake.skytv.jgorunner.ui.screens.getSharedOkHttpClient
+import com.skylake.skytv.jgorunner.utils.ensureCorrectScheme
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 class OmniRepository(private val context: Context) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .build()
+    private val client by lazy { getSharedOkHttpClient(context) }
 
     private val cacheFile = File(context.cacheDir, "omni_channels_cache.json")
     private val CACHE_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours cache
 
+    companion object {
+        private var memoryCache: List<OmniChannel>? = null
+        private var memoryCacheTimestamp = 0L
+    }
+
     fun clearCache() {
+        memoryCache = null
+        memoryCacheTimestamp = 0L
         try {
             if (cacheFile.exists()) {
                 cacheFile.delete()
@@ -35,6 +40,15 @@ class OmniRepository(private val context: Context) {
 
     suspend fun fetchChannels(port: Int = 5350, forceRefresh: Boolean = false): List<OmniChannel> = withContext(Dispatchers.IO) {
         try {
+            val isHttps = SkySharedPref.getInstance(context).myPrefs.isHTTPS
+            val scheme = if (isHttps) "https" else "http"
+
+            // Check in-memory cache first for blazing speed
+            if (!forceRefresh && memoryCache != null && (System.currentTimeMillis() - memoryCacheTimestamp < CACHE_TTL_MS)) {
+                LogCollector.log("OmniRepository: Loaded ${memoryCache!!.size} channels from in-memory cache")
+                return@withContext memoryCache!!
+            }
+
             // Check 6-hour local cache
             if (!forceRefresh && cacheFile.exists()) {
                 val age = System.currentTimeMillis() - cacheFile.lastModified()
@@ -45,7 +59,18 @@ class OmniRepository(private val context: Context) {
                         val cachedList = Gson().fromJson<List<OmniChannel>>(cachedText, type)
                         if (!cachedList.isNullOrEmpty()) {
                             LogCollector.log("OmniRepository: Loaded ${cachedList.size} channels from 6-hour cache (age: ${age / 1000}s)")
-                            return@withContext cachedList
+                            val normalizedList = cachedList.map { ch ->
+                                ch.copy(
+                                    url = ensureCorrectScheme(ch.url, isHttps),
+                                    m3u8Url = ensureCorrectScheme(ch.m3u8Url, isHttps),
+                                    mpdUrl = ensureCorrectScheme(ch.mpdUrl, isHttps),
+                                    licenseUrl = ensureCorrectScheme(ch.licenseUrl, isHttps),
+                                    logo = ensureCorrectScheme(ch.logo, isHttps)
+                                )
+                            }
+                            memoryCache = normalizedList
+                            memoryCacheTimestamp = System.currentTimeMillis()
+                            return@withContext normalizedList
                         }
                     } catch (e: Exception) {
                         LogCollector.log("OmniRepository: Cache read failed (${e.message}), fetching fresh from server...")
@@ -53,20 +78,38 @@ class OmniRepository(private val context: Context) {
                 }
             }
 
-            val url = "http://127.0.0.1:$port/playlist.m3u"
-            LogCollector.log("OmniRepository: Fetching playlist from $url (forceRefresh: $forceRefresh)")
-            val request = Request.Builder().url(url).build()
-            val m3uChannels = client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    LogCollector.log("OmniRepository: M3U request failed with code ${response.code}")
-                    return@withContext emptyList()
+            val maxRetries = 6
+            var m3uChannels = emptyList<OmniChannel>()
+
+            for (attempt in 1..maxRetries) {
+                try {
+                    val url = "$scheme://127.0.0.1:$port/playlist.m3u"
+                    LogCollector.log("OmniRepository: Fetching playlist from $url (attempt $attempt/$maxRetries, forceRefresh: $forceRefresh)")
+                    val request = Request.Builder().url(url).build()
+                    val parsed = client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            LogCollector.log("OmniRepository: M3U request failed with code ${response.code} (attempt $attempt/$maxRetries)")
+                            emptyList()
+                        } else {
+                            val body = response.body?.string() ?: ""
+                            parseM3U(body, "$scheme://127.0.0.1:$port", isHttps)
+                        }
+                    }
+                    if (parsed.isNotEmpty()) {
+                        m3uChannels = parsed
+                        break
+                    }
+                } catch (e: Exception) {
+                    LogCollector.log("OmniRepository: Attempt $attempt/$maxRetries failed: ${e.message}")
                 }
-                val body = response.body?.string() ?: ""
-                parseM3U(body, "http://127.0.0.1:$port")
+
+                if (attempt < maxRetries) {
+                    delay(1000L + (attempt * 500L))
+                }
             }
 
             if (m3uChannels.isEmpty()) {
-                LogCollector.log("OmniRepository: Parsed 0 channels from M3U")
+                LogCollector.log("OmniRepository: Parsed 0 channels from M3U after $maxRetries attempts")
                 return@withContext emptyList()
             }
             LogCollector.log("OmniRepository: Parsed ${m3uChannels.size} channels from M3U playlist")
@@ -74,7 +117,7 @@ class OmniRepository(private val context: Context) {
             // Fetch JSON /channels for requiresSubscription
             var finalChannels = m3uChannels
             try {
-                val jsonRequest = Request.Builder().url("http://127.0.0.1:$port/channels").build()
+                val jsonRequest = Request.Builder().url("$scheme://127.0.0.1:$port/channels").build()
                 client.newCall(jsonRequest).execute().use { response ->
                     if (response.isSuccessful) {
                         val jsonBody = response.body?.string() ?: return@use
@@ -100,8 +143,10 @@ class OmniRepository(private val context: Context) {
                 LogCollector.log("OmniRepository: Subscription info check note: ${e.message}")
             }
 
-            // Save to 6-hour cache
+            // Save to cache and memory
             if (finalChannels.isNotEmpty()) {
+                memoryCache = finalChannels
+                memoryCacheTimestamp = System.currentTimeMillis()
                 try {
                     cacheFile.writeText(Gson().toJson(finalChannels))
                     LogCollector.log("OmniRepository: Saved ${finalChannels.size} channels to 6-hour cache")
@@ -117,7 +162,7 @@ class OmniRepository(private val context: Context) {
         }
     }
 
-    private fun parseM3U(body: String, localBaseUrl: String): List<OmniChannel> {
+    private fun parseM3U(body: String, localBaseUrl: String, isHttps: Boolean = false): List<OmniChannel> {
         val channels = mutableListOf<OmniChannel>()
         val lines = body.trimStart('\uFEFF').split("\n")
         var name: String? = null
@@ -172,7 +217,7 @@ class OmniRepository(private val context: Context) {
                     }
                 }
             } else if (line.startsWith("http", ignoreCase = true) && name != null) {
-                var streamUrl = line
+                var streamUrl = ensureCorrectScheme(line, isHttps)
                 if (streamUrl.contains("|")) {
                     val parts = streamUrl.split("|", limit = 2)
                     streamUrl = parts[0].trim()
@@ -222,7 +267,7 @@ class OmniRepository(private val context: Context) {
 
                 val resolvedLogo = when {
                     logo.isNullOrBlank() -> ""
-                    logo.startsWith("http", ignoreCase = true) -> logo
+                    logo.startsWith("http", ignoreCase = true) -> ensureCorrectScheme(logo, isHttps)
                     isLocalJio -> "$base/jtvimage/$logo"
                     else -> logo
                 }
@@ -246,8 +291,8 @@ class OmniRepository(private val context: Context) {
                         logo = resolvedLogo,
                         url = streamUrl,
                         m3u8Url = streamUrl,
-                        mpdUrl = derivedMpdUrl,
-                        licenseUrl = derivedKeyUrl,
+                        mpdUrl = ensureCorrectScheme(derivedMpdUrl, isHttps),
+                        licenseUrl = ensureCorrectScheme(derivedKeyUrl, isHttps),
                         headers = headers.takeIf { it.isNotEmpty() },
                         requiresSubscription = requiresSubscription
                     )

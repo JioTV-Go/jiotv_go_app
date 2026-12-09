@@ -1,0 +1,996 @@
+package com.skylake.skytv.jgorunner.ui.components
+
+import android.content.res.Configuration
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.skylake.skytv.jgorunner.activities.MainActivity
+import com.skylake.skytv.jgorunner.data.SkySharedPref
+import com.skylake.skytv.jgorunner.ui.screens.OmniServer
+
+enum class SettingsCategoryTab(val label: String, val icon: ImageVector) {
+    PLAYBACK("Playback", Icons.Default.PlayCircle),
+    UI_CONTROLS("UI & Controls", Icons.Default.Tune),
+    OTHER_SYSTEM("Other / System", Icons.Default.Settings)
+}
+
+@Composable
+fun OmniPlayerSettingsDialog(
+    prefManager: SkySharedPref,
+    availableServers: List<OmniServer>,
+    currentServer: OmniServer,
+    onServerSelected: (OmniServer) -> Unit,
+    onDismiss: () -> Unit,
+    onSettingsChanged: () -> Unit,
+    onShowAppLogs: () -> Unit
+) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+
+    var selectedTab by remember { mutableStateOf(SettingsCategoryTab.PLAYBACK) }
+
+    // State holders for preference values so UI updates in real-time
+    var currentQualityMaxHeight by remember { mutableIntStateOf(prefManager.myPrefs.omniQualityMaxHeight) }
+    var currentAudioLanguage by remember { mutableStateOf(prefManager.myPrefs.omniPreferredAudioLanguage ?: "Auto") }
+    var currentAutoOpenServer by remember { mutableStateOf(prefManager.myPrefs.omniAutoOpenServer ?: "Jio") }
+    var currentGridColumnCount by remember { mutableIntStateOf(prefManager.myPrefs.omniGridColumnCount) }
+    var currentGridRowCount by remember { mutableIntStateOf(prefManager.myPrefs.omniHorizontalGridRowCount) }
+    var horizontalGridEnabled by remember { mutableStateOf(prefManager.myPrefs.omniUseHorizontalGrid) }
+    var autoFirstChecked by remember { mutableStateOf(prefManager.myPrefs.omniAutoplayFirstChannel) }
+    var autoLastChecked by remember { mutableStateOf(prefManager.myPrefs.omniAutoplayLastChannel) }
+
+    // Dialog state controllers for sub-pickers
+    var showQualityPicker by remember { mutableStateOf(false) }
+    var showAudioLangPicker by remember { mutableStateOf(false) }
+    var showGridColumnPicker by remember { mutableStateOf(false) }
+    var showGridRowPicker by remember { mutableStateOf(false) }
+    var showAutoOpenServerPicker by remember { mutableStateOf(false) }
+
+    val qualityOptions = remember {
+        listOf(
+            "Auto" to 0,
+            "1080p" to 1080,
+            "720p" to 720,
+            "480p" to 480,
+            "360p" to 360,
+            "240p" to 240,
+            "144p" to 144
+        )
+    }
+
+    val audioLanguageOptions = remember {
+        listOf(
+            "Auto",
+            "English",
+            "Hindi",
+            "Tamil",
+            "Telugu",
+            "Bengali",
+            "Malayalam",
+            "Kannada",
+            "Marathi",
+            "Gujarati",
+            "Punjabi",
+            "Bhojpuri",
+            "Urdu",
+            "Odia",
+            "Assamese"
+        )
+    }
+
+    val columnOptions = remember {
+        buildList {
+            add("Auto" to 0)
+            (2..12).forEach { add("$it Columns" to it) }
+        }
+    }
+
+    val rowOptions = remember {
+        listOf(
+            "1 Row" to 1,
+            "2 Rows" to 2,
+            "3 Rows" to 3,
+            "4 Rows" to 4
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color.Transparent,
+            modifier = Modifier
+                .fillMaxWidth(if (isPortrait) 0.95f else 0.92f)
+                .fillMaxHeight(if (isPortrait) 0.88f else 0.85f)
+                .padding(vertical = if (isPortrait) 8.dp else 12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF1B1D22).copy(alpha = 0.98f),
+                                Color(0xFF101216).copy(alpha = 0.98f)
+                            )
+                        )
+                    )
+                    .border(1.dp, Color.Cyan.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (isPortrait) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 0.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.Cyan.copy(alpha = 0.4f))
+                            )
+                        }
+                    }
+
+                    // Header Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (isPortrait) 16.dp else 20.dp,
+                                end = 12.dp,
+                                top = if (isPortrait) 8.dp else 16.dp,
+                                bottom = 10.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Player Settings",
+                            tint = Color.Cyan,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Player & App Settings",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (isPortrait) 16.sp else 18.sp,
+                                letterSpacing = 0.5.sp
+                            )
+                            Text(
+                                text = "Changes apply instantaneously",
+                                color = Color.Cyan.copy(alpha = 0.75f),
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        var isCloseFocused by remember { mutableStateOf(false) }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .onFocusChanged { isCloseFocused = it.isFocused }
+                                .background(
+                                    if (isCloseFocused) Color.Red.copy(alpha = 0.25f) else Color.Transparent,
+                                    CircleShape
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isCloseFocused) Color.Red else Color.Transparent,
+                                    CircleShape
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = Color.Cyan.copy(alpha = 0.2f),
+                        thickness = 1.dp
+                    )
+
+                    // Category Tabs Navigation Bar
+                    if (isPortrait) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SettingsCategoryTab.entries.forEach { tab ->
+                                val isSelected = selectedTab == tab
+                                var isTabFocused by remember { mutableStateOf(false) }
+
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = when {
+                                        isSelected -> Color.Cyan.copy(alpha = 0.25f)
+                                        isTabFocused -> Color.Cyan.copy(alpha = 0.12f)
+                                        else -> Color.White.copy(alpha = 0.05f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        when {
+                                            isSelected -> Color.Cyan
+                                            isTabFocused -> Color.Cyan.copy(alpha = 0.6f)
+                                            else -> Color.Transparent
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .onFocusChanged { isTabFocused = it.isFocused }
+                                        .clickable { selectedTab = tab }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = if (isSelected || isTabFocused) Color.Cyan else Color.White.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = tab.label,
+                                            color = if (isSelected || isTabFocused) Color.White else Color.White.copy(alpha = 0.7f),
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SettingsCategoryTab.entries.forEach { tab ->
+                                val isSelected = selectedTab == tab
+                                var isTabFocused by remember { mutableStateOf(false) }
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = when {
+                                        isSelected -> Color.Cyan.copy(alpha = 0.25f)
+                                        isTabFocused -> Color.Cyan.copy(alpha = 0.12f)
+                                        else -> Color.White.copy(alpha = 0.05f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        when {
+                                            isSelected -> Color.Cyan
+                                            isTabFocused -> Color.Cyan.copy(alpha = 0.6f)
+                                            else -> Color.Transparent
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onFocusChanged { isTabFocused = it.isFocused }
+                                        .clickable { selectedTab = tab }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = if (isSelected || isTabFocused) Color.Cyan else Color.White.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = tab.label,
+                                            color = if (isSelected || isTabFocused) Color.White else Color.White.copy(alpha = 0.7f),
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        thickness = 1.dp
+                    )
+
+                    // Tab Content List
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        when (selectedTab) {
+                            SettingsCategoryTab.PLAYBACK -> {
+                                item {
+                                    var checked by remember(prefManager.myPrefs.freeJioCatchup) {
+                                        mutableStateOf(prefManager.myPrefs.freeJioCatchup)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Catchup Mode",
+                                        subtitle = "Enable EPG Catchup guide overlay when selecting channels",
+                                        icon = Icons.Default.History,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.freeJioCatchup = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    val qualityLabel = qualityOptions.firstOrNull { it.second == currentQualityMaxHeight }?.first ?: "Auto"
+
+                                    PlayerSettingsRowItem(
+                                        title = "Video Quality Limit",
+                                        subtitle = "Preferred max resolution ($qualityLabel)",
+                                        icon = Icons.Default.HighQuality,
+                                        onClick = { showQualityPicker = true }
+                                    )
+                                }
+                                item {
+                                    PlayerSettingsRowItem(
+                                        title = "Preferred Audio Language",
+                                        subtitle = "Selected: $currentAudioLanguage (Fallback if unavailable)",
+                                        icon = Icons.Default.Language,
+                                        onClick = { showAudioLangPicker = true }
+                                    )
+                                }
+                                item {
+                                    PlayerSettingsRowItem(
+                                        title = "Auto Open Server",
+                                        subtitle = "Default server on launch ($currentAutoOpenServer)",
+                                        icon = Icons.Default.Dns,
+                                        onClick = { showAutoOpenServerPicker = true }
+                                    )
+                                }
+                                item {
+                                    PlayerSettingsToggleItem(
+                                        title = "Autoplay First Channel",
+                                        subtitle = "Automatically open first channel on app launch",
+                                        icon = Icons.Default.PlayArrow,
+                                        checked = autoFirstChecked,
+                                        onCheckedChange = { isChecked ->
+                                            autoFirstChecked = isChecked
+                                            prefManager.myPrefs.omniAutoplayFirstChannel = isChecked
+                                            if (isChecked) {
+                                                autoLastChecked = false
+                                                prefManager.myPrefs.omniAutoplayLastChannel = false
+                                            }
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    PlayerSettingsToggleItem(
+                                        title = "Autoplay Last Played",
+                                        subtitle = "Resume previous channel on app start",
+                                        icon = Icons.Default.History,
+                                        checked = autoLastChecked,
+                                        onCheckedChange = { isChecked ->
+                                            autoLastChecked = isChecked
+                                            prefManager.myPrefs.omniAutoplayLastChannel = isChecked
+                                            if (isChecked) {
+                                                autoFirstChecked = false
+                                                prefManager.myPrefs.omniAutoplayFirstChannel = false
+                                            }
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.enablePip) {
+                                        mutableStateOf(prefManager.myPrefs.enablePip)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Picture-in-Picture (PIP)",
+                                        subtitle = "Enable PIP when exiting player screen",
+                                        icon = Icons.Default.PictureInPictureAlt,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.enablePip = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                            }
+
+                            SettingsCategoryTab.UI_CONTROLS -> {
+                                item {
+                                    PlayerSettingsToggleItem(
+                                        title = "Horizontal Category Grid",
+                                        subtitle = "Display channels in horizontal scrolling rows grouped by category",
+                                        icon = Icons.Default.ViewStream,
+                                        checked = horizontalGridEnabled,
+                                        onCheckedChange = {
+                                            horizontalGridEnabled = it
+                                            prefManager.myPrefs.omniUseHorizontalGrid = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                if (horizontalGridEnabled) {
+                                    item {
+                                        val rowLabel = "$currentGridRowCount Row${if (currentGridRowCount > 1) "s" else ""}"
+                                        PlayerSettingsRowItem(
+                                            title = "Category Grid Rows Count",
+                                            subtitle = "Currently set to: $rowLabel",
+                                            icon = Icons.Default.TableRows,
+                                            onClick = { showGridRowPicker = true }
+                                        )
+                                    }
+                                } else {
+                                    item {
+                                        val colLabel = if (currentGridColumnCount <= 0) "Auto" else "$currentGridColumnCount Columns"
+
+                                        PlayerSettingsRowItem(
+                                            title = "Grid Column Count",
+                                            subtitle = "Currently set to: $colLabel",
+                                            icon = Icons.Default.ViewModule,
+                                            onClick = { showGridColumnPicker = true }
+                                        )
+                                    }
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.omniEnableSwipeGestures) {
+                                        mutableStateOf(prefManager.myPrefs.omniEnableSwipeGestures)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Volume & Brightness Gestures",
+                                        subtitle = "Swipe vertically on player screen to adjust levels",
+                                        icon = Icons.Default.Swipe,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.omniEnableSwipeGestures = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.omniEnableDoubleTapSeek) {
+                                        mutableStateOf(prefManager.myPrefs.omniEnableDoubleTapSeek)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Double-tap to Seek",
+                                        subtitle = "Double tap left or right side of video to seek",
+                                        icon = Icons.Default.FastForward,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.omniEnableDoubleTapSeek = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.omniAnimationEnabled) {
+                                        mutableStateOf(prefManager.myPrefs.omniAnimationEnabled)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "UI Animations",
+                                        subtitle = "Smooth transition and list layout animations",
+                                        icon = Icons.Default.Animation,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.omniAnimationEnabled = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.omniEnableSidebarDpad) {
+                                        mutableStateOf(prefManager.myPrefs.omniEnableSidebarDpad)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Sidebar DPAD Navigation",
+                                        subtitle = "Open category sidebar when pressing DPAD Left on leftmost channels",
+                                        icon = Icons.Default.VerticalSplit,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.omniEnableSidebarDpad = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.omniDirectExit) {
+                                        mutableStateOf(prefManager.myPrefs.omniDirectExit)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Direct Exit App",
+                                        subtitle = "Press back in Omni UI to exit app via confirmation dialog on Home",
+                                        icon = Icons.AutoMirrored.Filled.ExitToApp,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.omniDirectExit = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                            }
+
+                            SettingsCategoryTab.OTHER_SYSTEM -> {
+                                item {
+                                    PlayerSettingsToggleItem(
+                                        title = "Dark Mode (Always On)",
+                                        subtitle = "App is always in dark mode",
+                                        icon = Icons.Default.DarkMode,
+                                        checked = true,
+                                        onCheckedChange = {
+                                            prefManager.myPrefs.darkMODE = true
+                                            prefManager.myPrefs.themeMode = 1
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.omniAutoStartAppOnBoot) {
+                                        mutableStateOf(prefManager.myPrefs.omniAutoStartAppOnBoot)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Autostart on Boot",
+                                        subtitle = "Launch application when Android system finishes booting",
+                                        icon = Icons.Default.PowerSettingsNew,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.omniAutoStartAppOnBoot = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    PlayerSettingsRowItem(
+                                        title = "App Logs",
+                                        subtitle = "View and export application runtime logs",
+                                        icon = Icons.Default.BugReport,
+                                        onClick = {
+                                            onDismiss()
+                                            onShowAppLogs()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Sub-dialog: Video Quality Picker
+    if (showQualityPicker) {
+        val currentH = currentQualityMaxHeight
+        val currentLabel = qualityOptions.firstOrNull { it.second == currentH }?.first ?: "Auto"
+
+        OmniFilterDialog(
+            title = "Default Video Quality Limit",
+            options = qualityOptions.map { it.first },
+            selectedOptions = setOf(currentLabel),
+            singleSelect = true,
+            onDismiss = { showQualityPicker = false },
+            onConfirm = { selection ->
+                val chosenLabel = selection.firstOrNull() ?: "Auto"
+                val chosenHeight = qualityOptions.firstOrNull { it.first == chosenLabel }?.second ?: 0
+                prefManager.myPrefs.omniQualityMaxHeight = chosenHeight
+                currentQualityMaxHeight = chosenHeight
+                prefManager.savePreferences()
+                onSettingsChanged()
+                showQualityPicker = false
+            }
+        )
+    }
+
+    // Sub-dialog: Video Quality Picker
+    if (showQualityPicker) {
+        val currentH = currentQualityMaxHeight
+        val currentLabel = qualityOptions.firstOrNull { it.second == currentH }?.first ?: "Auto"
+
+        OmniFilterDialog(
+            title = "Default Video Quality Limit",
+            options = qualityOptions.map { it.first },
+            selectedOptions = setOf(currentLabel),
+            singleSelect = true,
+            onDismiss = { showQualityPicker = false },
+            onConfirm = { selection ->
+                val chosenLabel = selection.firstOrNull() ?: "Auto"
+                val chosenHeight = qualityOptions.firstOrNull { it.first == chosenLabel }?.second ?: 0
+                prefManager.myPrefs.omniQualityMaxHeight = chosenHeight
+                currentQualityMaxHeight = chosenHeight
+                prefManager.savePreferences()
+                onSettingsChanged()
+                showQualityPicker = false
+            }
+        )
+    }
+
+    // Sub-dialog: Preferred Audio Language Picker
+    if (showAudioLangPicker) {
+        val currentAudio = currentAudioLanguage
+
+        Dialog(
+            onDismissRequest = { showAudioLangPicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth(if (isPortrait) 0.92f else 0.85f)
+                    .wrapContentHeight()
+                    .padding(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF1B1D22), Color(0xFF101216))
+                            )
+                        )
+                        .border(1.dp, Color.Cyan.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                        .padding(16.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Language, contentDescription = null, tint = Color.Cyan)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Preferred Audio Language",
+                                color = Color.Cyan,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        // Required Disclaimer
+                        Text(
+                            text = "Note: If preferred audio language is not available for a stream, default audio will be used.",
+                            color = Color.Yellow.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Yellow.copy(alpha = 0.1f), RoundedCornerShape(6.dp))
+                                .padding(8.dp)
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = if (isPortrait) 340.dp else 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(audioLanguageOptions.size) { idx ->
+                                val lang = audioLanguageOptions[idx]
+                                val isSelected = currentAudio.equals(lang, ignoreCase = true)
+                                var isFocused by remember { mutableStateOf(false) }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { isFocused = it.isFocused }
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            when {
+                                                isSelected -> Color.Cyan.copy(alpha = 0.25f)
+                                                isFocused -> Color.Cyan.copy(alpha = 0.12f)
+                                                else -> Color.White.copy(alpha = 0.04f)
+                                            }
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isSelected || isFocused) Color.Cyan else Color.Transparent,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable {
+                                            prefManager.myPrefs.omniPreferredAudioLanguage = lang
+                                            currentAudioLanguage = lang
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                            showAudioLangPicker = false
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = lang,
+                                        color = if (isSelected || isFocused) Color.White else Color.White.copy(alpha = 0.8f),
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = Color.Cyan,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Button(
+                            onClick = { showAudioLangPicker = false },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.Cyan.copy(alpha = 0.2f)),
+                            border = BorderStroke(1.dp, Color.Cyan),
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("Close", color = Color.Cyan, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Sub-dialog: Grid Column Picker
+    if (showGridColumnPicker) {
+        val currentCols = currentGridColumnCount
+        val currentLabel = columnOptions.firstOrNull { it.second == currentCols }?.first ?: "Auto"
+
+        OmniFilterDialog(
+            title = "Grid Column Count",
+            options = columnOptions.map { it.first },
+            selectedOptions = setOf(currentLabel),
+            singleSelect = true,
+            onDismiss = { showGridColumnPicker = false },
+            onConfirm = { selection ->
+                val chosenLabel = selection.firstOrNull() ?: "Auto"
+                val chosenCols = columnOptions.firstOrNull { it.first == chosenLabel }?.second ?: 0
+                prefManager.myPrefs.omniGridColumnCount = chosenCols
+                currentGridColumnCount = chosenCols
+                prefManager.savePreferences()
+                onSettingsChanged()
+                showGridColumnPicker = false
+            }
+        )
+    }
+
+    // Sub-dialog: Grid Rows Picker
+    if (showGridRowPicker) {
+        val currentRows = currentGridRowCount
+        val currentLabel = rowOptions.firstOrNull { it.second == currentRows }?.first ?: "1 Row"
+
+        OmniFilterDialog(
+            title = "Category Grid Rows Count",
+            options = rowOptions.map { it.first },
+            selectedOptions = setOf(currentLabel),
+            singleSelect = true,
+            onDismiss = { showGridRowPicker = false },
+            onConfirm = { selection ->
+                val chosenLabel = selection.firstOrNull() ?: "1 Row"
+                val chosenRows = rowOptions.firstOrNull { it.first == chosenLabel }?.second ?: 1
+                prefManager.myPrefs.omniHorizontalGridRowCount = chosenRows
+                currentGridRowCount = chosenRows
+                prefManager.savePreferences()
+                onSettingsChanged()
+                showGridRowPicker = false
+            }
+        )
+    }
+
+    // Sub-dialog: Auto-Open Server Picker
+    if (showAutoOpenServerPicker) {
+        val serverNames = remember(availableServers) { listOf("None") + availableServers.map { it.name } }
+        val currentAutoServer = currentAutoOpenServer
+        val initialSelected = if (serverNames.contains(currentAutoServer)) currentAutoServer else "None"
+
+        OmniFilterDialog(
+            title = "Auto Open Server",
+            options = serverNames,
+            selectedOptions = setOf(initialSelected),
+            singleSelect = true,
+            onDismiss = { showAutoOpenServerPicker = false },
+            onConfirm = { selection ->
+                val chosen = selection.firstOrNull() ?: "None"
+                val chosenVal = if (chosen == "None") null else chosen
+                prefManager.myPrefs.omniAutoOpenServer = chosenVal
+                currentAutoOpenServer = chosenVal ?: "Jio"
+                prefManager.savePreferences()
+                onSettingsChanged()
+                showAutoOpenServerPicker = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun PlayerSettingsRowItem(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isFocused) Color.Cyan.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.04f))
+            .border(
+                1.dp,
+                if (isFocused) Color.Cyan else Color.White.copy(alpha = 0.06f),
+                RoundedCornerShape(10.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = if (isFocused) Color.Cyan else Color.White.copy(alpha = 0.8f),
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.9f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 11.sp,
+                lineHeight = 14.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = if (isFocused) Color.Cyan else Color.White.copy(alpha = 0.4f),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun PlayerSettingsToggleItem(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isFocused) Color.Cyan.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.04f))
+            .border(
+                1.dp,
+                if (isFocused) Color.Cyan else Color.White.copy(alpha = 0.06f),
+                RoundedCornerShape(10.dp)
+            )
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = if (isFocused) Color.Cyan else Color.White.copy(alpha = 0.8f),
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.9f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 11.sp,
+                lineHeight = 14.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            modifier = Modifier.scale(0.8f),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black,
+                checkedTrackColor = Color.Cyan,
+                uncheckedThumbColor = Color.LightGray,
+                uncheckedTrackColor = Color.Gray.copy(alpha = 0.5f)
+            )
+        )
+    }
+}

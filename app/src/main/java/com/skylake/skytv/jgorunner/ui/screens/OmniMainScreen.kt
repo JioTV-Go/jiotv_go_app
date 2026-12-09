@@ -20,14 +20,21 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.itemsIndexed as lazyGridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.itemsIndexed as lazyItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +56,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +80,8 @@ import com.skylake.skytv.jgorunner.ui.tvhome.EpgProgram
 import com.skylake.skytv.jgorunner.ui.tvhome.EpgResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.os.Build
@@ -83,8 +94,10 @@ import androidx.compose.foundation.lazy.grid.items
 import com.skylake.skytv.jgorunner.services.BinaryService
 import java.io.File
 import com.skylake.skytv.jgorunner.utils.LogCollector
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -97,7 +110,10 @@ import com.google.gson.reflect.TypeToken
 import com.skylake.skytv.jgorunner.activities.MainActivity
 import com.skylake.skytv.jgorunner.data.OmniDataManager
 import com.skylake.skytv.jgorunner.services.player.PlayerCommandBus
+import com.skylake.skytv.jgorunner.ui.components.OmniPlayerSettingsDialog
 import com.skylake.skytv.jgorunner.utils.DeviceUtils
+import com.skylake.skytv.jgorunner.utils.applyTrustAllSslIfHttps
+import com.skylake.skytv.jgorunner.utils.ensureCorrectScheme
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -124,6 +140,7 @@ data class OmniServer(
 )
 
 
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 class OmniMainViewModel(
     private val prefManager: SkySharedPref
 ) : ViewModel() {
@@ -132,7 +149,10 @@ class OmniMainViewModel(
     val searchQuery = MutableStateFlow("")
     val selectedCategories = MutableStateFlow<Set<String>>(emptySet())
     val selectedLanguages = MutableStateFlow<Set<String>>(emptySet())
+    val sidebarSelectedCategory = MutableStateFlow<String?>(null)
     val freeOnly = MutableStateFlow(prefManager.myPrefs.freeOnly)
+    val favoritesOnly = MutableStateFlow(false)
+    val favoriteNames = MutableStateFlow<Set<String>>(emptySet())
     val gson = Gson()
 
     init {
@@ -143,18 +163,39 @@ class OmniMainViewModel(
         selectedLanguages.value = gson.fromJson(langJson, type) ?: emptySet()
     }
 
+    private val debouncedSearchQuery = searchQuery
+        .debounce(150)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
     val filteredChannels = combine(
-        _rawChannels, searchQuery, selectedCategories, selectedLanguages, freeOnly
-    ) { channels, query, categories, languages, isFreeOnly ->
+        _rawChannels, debouncedSearchQuery, selectedCategories, selectedLanguages, freeOnly, favoritesOnly, favoriteNames, sidebarSelectedCategory
+    ) { flows ->
+        @Suppress("UNCHECKED_CAST")
+        val channels = flows[0] as List<OmniChannel>
+        val query = flows[1] as String
+        @Suppress("UNCHECKED_CAST")
+        val categories = flows[2] as Set<String>
+        @Suppress("UNCHECKED_CAST")
+        val languages = flows[3] as Set<String>
+        val isFreeOnly = flows[4] as Boolean
+        val isFavOnly = flows[5] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val favSet = flows[6] as Set<String>
+        val sidebarCat = flows[7] as String?
+
         if (channels.isEmpty()) return@combine emptyList()
         channels.filter { channel ->
             val matchesSearch = query.isEmpty() ||
                     channel.name?.contains(query, ignoreCase = true) == true ||
                     channel.group?.contains(query, ignoreCase = true) == true
 
-            val matchesCategory = categories.isEmpty() || categories.any { filter ->
-                channel.group?.contains(filter, ignoreCase = true) == true ||
-                        filter.contains(channel.group.orEmpty(), ignoreCase = true)
+            val matchesCategory = if (sidebarCat != null) {
+                channel.group?.equals(sidebarCat, ignoreCase = true) == true
+            } else {
+                categories.isEmpty() || categories.any { filter ->
+                    channel.group?.contains(filter, ignoreCase = true) == true ||
+                            filter.contains(channel.group.orEmpty(), ignoreCase = true)
+                }
             }
 
             val matchesLanguage = languages.isEmpty() || languages.any { filter ->
@@ -163,8 +204,9 @@ class OmniMainViewModel(
             }
 
             val matchesFreeOnly = !isFreeOnly || !channel.requiresSubscription
+            val matchesFavoritesOnly = !isFavOnly || (channel.name != null && favSet.contains(channel.name))
 
-            matchesSearch && matchesCategory && matchesLanguage && matchesFreeOnly
+            matchesSearch && matchesCategory && matchesLanguage && matchesFreeOnly && matchesFavoritesOnly
         }
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -195,6 +237,8 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     val selectedCategories by viewModel.selectedCategories.collectAsState()
     val selectedLanguages by viewModel.selectedLanguages.collectAsState()
     val freeOnly by viewModel.freeOnly.collectAsState()
+    val favoritesOnly by viewModel.favoritesOnly.collectAsState()
+    val favoriteNames by viewModel.favoriteNames.collectAsState()
 
     val gson = viewModel.gson
 
@@ -234,30 +278,67 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     }
     var hasAutoplayed by remember { mutableStateOf(false) }
 
-    var freeJioCatchup by remember { mutableStateOf(prefManager.myPrefs.freeJioCatchup) }
-    var catchupChannelTarget by remember { mutableStateOf<OmniChannel?>(null) }
-    var isDarkMode by remember { mutableStateOf(prefManager.myPrefs.darkMODE) }
-
     var showImportDialog by remember { mutableStateOf(false) }
     var settingsUpdateTrigger by remember { mutableIntStateOf(0) }
+    var freeJioCatchup by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.freeJioCatchup) }
+    var catchupChannelTarget by remember { mutableStateOf<OmniChannel?>(null) }
+    var isDarkMode = true
+
+    var showPlayerSettingsDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
     var favoriteRefreshTick by remember { mutableIntStateOf(0) }
     val favoritesStore = remember { OmniFavoritesStore(prefManager) }
     var gridColumnCount by remember(settingsUpdateTrigger) { mutableIntStateOf(prefManager.myPrefs.omniGridColumnCount ?: 0) }
+    var useHorizontalGrid by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniUseHorizontalGrid) }
+    var horizontalGridRowCount by remember(settingsUpdateTrigger) { mutableIntStateOf(prefManager.myPrefs.omniHorizontalGridRowCount) }
     var showGridColumnDialog by remember { mutableStateOf(false) }
 
+    val sidebarCategoryFocusRequester = remember { FocusRequester() }
+    var lastFocusedChannelIndex by remember { mutableIntStateOf(0) }
+    val restoreChannelFocusRequester = remember { FocusRequester() }
+
+    val channelGridState = rememberLazyGridState()
+    val sidebarSelectedCategory by viewModel.sidebarSelectedCategory.collectAsState()
+
+    LaunchedEffect(isSidebarVisible) {
+        if (isSidebarVisible) {
+            delay(60)
+            runCatching { sidebarCategoryFocusRequester.requestFocus() }
+        } else {
+            delay(60)
+            runCatching { restoreChannelFocusRequester.requestFocus() }
+        }
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
-    var backPressedOnce by remember { mutableStateOf(false) }
+    var lastBackPressTime by remember { mutableLongStateOf(0L) }
 
 
     LaunchedEffect(currentServer) {
         hasAutoplayed = false
     }
 
-    LaunchedEffect(isSidebarVisible) {
-        if (isSidebarVisible) {
-            favoriteRefreshTick++
-            Log.d(TAG2,"favoriteRefreshTick++")
+    LaunchedEffect(favoriteRefreshTick) {
+        viewModel.favoriteNames.value = favoritesStore.load().map { it.name }.toSet()
+    }
+
+    LaunchedEffect(filteredChannels) {
+        if (sidebarSelectedCategory != null && filteredChannels.none { it.group.equals(sidebarSelectedCategory, ignoreCase = true) }) {
+            viewModel.sidebarSelectedCategory.value = null
+        }
+    }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.favoriteNames.value = favoritesStore.load().map { it.name }.toSet()
+                favoriteRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -331,23 +412,25 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
             errorMessage = null
             triggerAutoplay(newChannels)
         } else {
-            isLoading = true
-            errorMessage = null
-            try {
-                val fetched = withContext(Dispatchers.IO) { repository.fetchChannels(port) }
-                fullChannelList = fetched
-                channels = fetched
-                viewModel.setChannels(fetched)
-                if (fetched.isEmpty()) {
-                    errorMessage = "No channels found."
-                } else {
-                    triggerAutoplay(fetched)
+            if (fullChannelList.isEmpty()) {
+                isLoading = true
+                errorMessage = null
+                try {
+                    val fetched = withContext(Dispatchers.IO) { repository.fetchChannels(port) }
+                    fullChannelList = fetched
+                    channels = fetched
+                    viewModel.setChannels(fetched)
+                    if (fetched.isEmpty()) {
+                        errorMessage = "No channels found."
+                    } else {
+                        triggerAutoplay(fetched)
+                    }
+                } catch (e: Exception) {
+                    errorMessage = e.localizedMessage ?: "Failed to load channels."
                 }
-            } catch (e: Exception) {
-                errorMessage = e.localizedMessage ?: "Failed to load channels."
+                delay(100)
+                isLoading = false
             }
-            delay(100)
-            isLoading = false
         }
     }
 
@@ -371,18 +454,29 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                 viewModel.searchQuery.value = ""
             }
             isSidebarVisible -> isSidebarVisible = false
+            prefManager.myPrefs.omniEnableSidebarDpad && sidebarSelectedCategory != null -> {
+                viewModel.sidebarSelectedCategory.value = null
+                lastFocusedChannelIndex = 0
+                scope.launch {
+                    channelGridState.scrollToItem(0)
+                    delay(50)
+                    try {
+                        restoreChannelFocusRequester.requestFocus()
+                    } catch (_: Exception) {}
+                }
+            }
             else -> {
-                if (backPressedOnce) {
-                    onNavigate("Home")
-                } else {
-                    backPressedOnce = true
-                    scope.launch {
-                        snackbarHostState.showSnackbar(
-                            message = "Press back again to exit",
-                            duration = SnackbarDuration.Short
-                        )
-                        backPressedOnce = false
+                val currentTime = System.currentTimeMillis()
+                if (currentTime - lastBackPressTime < 2000) {
+                    if (prefManager.myPrefs.omniDirectExit) {
+                        onNavigate("HomeWithExitDialog")
+                    } else {
+                        onNavigate("Home")
                     }
+                } else {
+                    lastBackPressTime = currentTime
+                    val msg = if (prefManager.myPrefs.omniDirectExit) "Press back again to exit app" else "Press back again to exit"
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -398,14 +492,14 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
             .fillMaxSize()
             .background(bgColor)
     ) {
-
+        val animDuration = if (prefManager.myPrefs.omniAnimationEnabled) 180 else 0
         AnimatedVisibility(
             visible = isSidebarVisible,
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .zIndex(2f),
-            enter = expandHorizontally() + fadeIn(),
-            exit = shrinkHorizontally() + fadeOut()
+            enter = expandHorizontally(tween(animDuration)) + fadeIn(tween(animDuration)),
+            exit = shrinkHorizontally(tween(animDuration)) + fadeOut(tween(animDuration))
         ) {
             Column(
                 modifier = Modifier
@@ -427,8 +521,31 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Channel Settings", color = MaterialTheme.colorScheme.onBackground, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text("Omni UI Settings", color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f), fontSize = 12.sp)
+                        Text("Categories", color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Filter channel group", color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f), fontSize = 11.sp)
+                    }
+                    val hasActiveFilters = selectedCategories.isNotEmpty() || selectedLanguages.isNotEmpty() || favoritesOnly
+                    if (hasActiveFilters) {
+                        var isClearFiltersFocused by remember { mutableStateOf(false) }
+                        IconButton(
+                            onClick = {
+                                viewModel.selectedCategories.value = emptySet()
+                                viewModel.selectedLanguages.value = emptySet()
+                                viewModel.favoritesOnly.value = false
+                                prefManager.myPrefs.omniSelectedCategories = "[]"
+                                prefManager.myPrefs.omniSelectedLanguages = "[]"
+                                prefManager.savePreferences()
+                                Toast.makeText(context, "Filters cleared", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier
+                                .size(34.dp)
+                                .onFocusChanged { isClearFiltersFocused = it.isFocused }
+                                .background(if (isClearFiltersFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(8.dp))
+                                .border(1.dp, if (isClearFiltersFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
+                        ) {
+                            Icon(Icons.Default.FilterAltOff, "Clear Filters", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
                     }
                     var isRefreshFocused by remember { mutableStateOf(false) }
                     IconButton(
@@ -452,158 +569,118 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                             }
                         },
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(34.dp)
                             .onFocusChanged { isRefreshFocused = it.isFocused }
-                            .background(if (isRefreshFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(10.dp))
-                            .border(1.dp, if (isRefreshFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(10.dp))
+                            .background(if (isRefreshFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(8.dp))
+                            .border(1.dp, if (isRefreshFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
                     ) {
-                        Icon(Icons.Default.Refresh, "Refresh", tint = if (isLoading) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Refresh, "Refresh", tint = if (isLoading) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     var isCloseFocused by remember { mutableStateOf(false) }
                     IconButton(
                         onClick = { isSidebarVisible = false },
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(34.dp)
                             .onFocusChanged { isCloseFocused = it.isFocused }
                             .background(if (isCloseFocused) MaterialTheme.colorScheme.error.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(10.dp))
                             .border(1.dp, if (isCloseFocused) MaterialTheme.colorScheme.error else Color.Transparent, RoundedCornerShape(10.dp))
                     ) {
-                        Icon(Icons.Default.Close, "Close", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Close, "Close", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                     }
                 }
 
+                val sidebarCategories = remember(channels, selectedCategories) {
+                    val allCats = channels.mapNotNull { it.group }.distinct().sorted()
+                    if (selectedCategories.isEmpty()) {
+                        allCats
+                    } else {
+                        allCats.filter { cat ->
+                            selectedCategories.any { sel -> sel.equals(cat, ignoreCase = true) }
+                        }
+                    }
+                }
+                val categoryCountsMap = remember(channels) {
+                    val map = mutableMapOf<String, Int>()
+                    channels.forEach { ch ->
+                        ch.group?.let { grp ->
+                            map[grp] = (map[grp] ?: 0) + 1
+                        }
+                    }
+                    map
+                }
+
+                val hasActiveFilters = selectedCategories.isNotEmpty() || sidebarSelectedCategory != null
+
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    item { OmniDrawerSectionLabel("SERVERS") }
+                    if (hasActiveFilters) {
+                        item {
+                            OmniSidebarCategoryItem(
+                                label = "Clear",
+                                icon = Icons.Default.Clear,
+                                count = 0,
+                                isSelected = false,
+                                onRightKey = { isSidebarVisible = false },
+                                onSelected = {
+                                    viewModel.selectedCategories.value = emptySet()
+                                    prefManager.myPrefs.omniSelectedCategories = "[]"
+                                    prefManager.savePreferences()
+                                    viewModel.sidebarSelectedCategory.value = null
+                                    scope.launch {
+                                        channelGridState.scrollToItem(0)
+                                    }
+                                    lastFocusedChannelIndex = 0
+                                    try { restoreChannelFocusRequester.requestFocus() } catch (_: Exception) {}
+                                    if (!isTv) isSidebarVisible = false
+                                }
+                            )
+                        }
+                    }
+
                     item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp)).padding(4.dp)
-                        ) {
-                            availableServers.forEach { server ->
-                                OmniServerListItem(server = server, isSelected = server.url == currentServer.url, onSelected = {
-                                    if (currentServer.url != server.url) currentServer = server
-                                })
+                        OmniSidebarCategoryItem(
+                            label = "ALL",
+                            icon = Icons.Default.GridView,
+                            count = channels.size,
+                            isSelected = (sidebarSelectedCategory == null && selectedCategories.isEmpty()),
+                            modifier = Modifier.focusRequester(sidebarCategoryFocusRequester),
+                            onRightKey = { isSidebarVisible = false },
+                            onSelected = {
+                                viewModel.sidebarSelectedCategory.value = null
+                                scope.launch {
+                                    channelGridState.scrollToItem(0)
+                                }
+                                lastFocusedChannelIndex = 0
+                                try { restoreChannelFocusRequester.requestFocus() } catch (_: Exception) {}
+                                if (!isTv) isSidebarVisible = false
                             }
-                        }
+                        )
                     }
 
-                    item { OmniDrawerSectionLabel("FILTERS") }
-                    item { OmniSettingsActionItem("Category Filter", Icons.Default.FilterList, enabled = hasCategories) { showCategoryDialog = true } }
-                    item { OmniSettingsActionItem("Language Filter", Icons.Default.Language, enabled = hasLanguages) { showLanguageDialog = true } }
-                    item {
-                        OmniSettingsActionItem("Clear Filters", Icons.Default.FilterAltOff, enabled = true) {
-                            viewModel.selectedCategories.value = emptySet()
-                            viewModel.selectedLanguages.value = emptySet()
-                            prefManager.myPrefs.omniSelectedCategories = "[]"
-                            prefManager.myPrefs.omniSelectedLanguages = "[]"
-                            prefManager.savePreferences()
-                        }
+                    items(sidebarCategories) { cat ->
+                        val catCount = categoryCountsMap[cat] ?: 0
+                        val isCatSelected = cat.equals(sidebarSelectedCategory, ignoreCase = true)
+                        OmniSidebarCategoryItem(
+                            label = cat,
+                            icon = getCategoryIcon(cat),
+                            count = catCount,
+                            isSelected = isCatSelected,
+                            onRightKey = { isSidebarVisible = false },
+                            onSelected = {
+                                viewModel.sidebarSelectedCategory.value = cat
+                                scope.launch {
+                                    channelGridState.scrollToItem(0)
+                                }
+                                lastFocusedChannelIndex = 0
+                                try { restoreChannelFocusRequester.requestFocus() } catch (_: Exception) {}
+                                if (!isTv) isSidebarVisible = false
+                            }
+                        )
                     }
-
-                    item { OmniDrawerSectionLabel("PLAYBACK") }
-                    item { OmniSettingsActionItem("Auto Open: $autoOpenServerName", Icons.Default.Dns, enabled = true) { showAutoOpenServerDialog = true } }
-                    item {
-                        val columnLabel = if (gridColumnCount <= 0) "Auto" else "$gridColumnCount"
-                        OmniSettingsActionItem("Grid Columns: $columnLabel", Icons.Default.ViewModule, enabled = true) { showGridColumnDialog = true }
-                    }
-                    item {
-                        var checked by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniAutoplayFirstChannel) }
-                        OmniSettingsToggle("Autoplay: First Channel", checked) {
-                            checked = it
-                            prefManager.myPrefs.omniAutoplayFirstChannel = it
-                            prefManager.savePreferences()
-                        }
-                    }
-                    item {
-                        var checked by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniAutoplayLastChannel) }
-                        OmniSettingsToggle("Autoplay: Last Played", checked) {
-                            checked = it
-                            prefManager.myPrefs.omniAutoplayLastChannel = it
-                            prefManager.savePreferences()
-                        }
-                    }
-                    item {
-                        var pipChecked by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.enablePip) }
-                        OmniSettingsToggle("Enable PIP", pipChecked) {
-                            pipChecked = it
-                            prefManager.myPrefs.enablePip = it
-                            prefManager.savePreferences()
-                        }
-                    }
-                    item {
-                        var swipeChecked by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniEnableSwipeGestures) }
-                        OmniSettingsToggle("Vol/Bright Gestures", swipeChecked) {
-                            swipeChecked = it
-                            prefManager.myPrefs.omniEnableSwipeGestures = it
-                            prefManager.savePreferences()
-                        }
-                    }
-                    item {
-                        var doubleTapChecked by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniEnableDoubleTapSeek) }
-                        OmniSettingsToggle("Double-tap to Seek", doubleTapChecked) {
-                            doubleTapChecked = it
-                            prefManager.myPrefs.omniEnableDoubleTapSeek = it
-                            prefManager.savePreferences()
-                        }
-                    }
-                    item {
-                        var animChecked by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniAnimationEnabled) }
-                        OmniSettingsToggle("Animations", animChecked) {
-                            animChecked = it
-                            prefManager.myPrefs.omniAnimationEnabled = it
-                            prefManager.savePreferences()
-                        }
-                    }
-
-                    item { OmniDrawerSectionLabel("SYSTEM") }
-                    item {
-                        OmniSettingsToggle("Day / Night Mode", isDarkMode) { checked ->
-                            isDarkMode = checked
-                            prefManager.myPrefs.darkMODE = checked
-                            prefManager.savePreferences()
-                            (context as? MainActivity)?.isSwitchDarkMode = checked
-                        }
-                    }
-                    item {
-                        var autobootChecked by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniAutoStartAppOnBoot) }
-                        OmniSettingsToggle("Autostart on Boot", autobootChecked) { checked ->
-                            autobootChecked = checked
-                            prefManager.myPrefs.omniAutoStartAppOnBoot = checked
-                            prefManager.savePreferences()
-                        }
-                    }
-                    item { OmniSettingsActionItem("App Logs", Icons.Default.BugReport, enabled = true) { showLogDialog = true } }
-                    item {
-                        OmniSettingsActionItem("Reset Channel Settings", Icons.Default.RestartAlt, enabled = true) {
-                            prefManager.myPrefs.freeOnly = true
-                            prefManager.myPrefs.freeJioCatchup = false
-                            prefManager.myPrefs.omniAutoplayFirstChannel = false
-                            prefManager.myPrefs.omniAutoplayLastChannel = false
-                            prefManager.myPrefs.enablePip = false
-                            prefManager.myPrefs.darkMODE = false
-                            prefManager.myPrefs.omniEnableSwipeGestures = false
-                            prefManager.myPrefs.omniEnableDoubleTapSeek = false
-                            prefManager.myPrefs.omniAnimationEnabled = false
-                            prefManager.myPrefs.omniSelectedCategories = "[]"
-                            prefManager.myPrefs.omniSelectedLanguages = "[]"
-                            prefManager.savePreferences()
-                            repository.clearCache()
-
-                            viewModel.freeOnly.value = true
-                            freeJioCatchup = false
-//                            isDarkMode = false
-                            viewModel.selectedCategories.value = emptySet()
-                            viewModel.selectedLanguages.value = emptySet()
-                            settingsUpdateTrigger++
-                            favoriteRefreshTick++
-
-                            Toast.makeText(context, "Settings reset & cache cleared", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    item { Spacer(modifier = Modifier.height(8.dp)) }
                 }
             }
         }
@@ -625,8 +702,14 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
         Column(
             modifier = Modifier.fillMaxSize().padding(start = if (isTv && isSidebarVisible) drawerWidth else 0.dp)
         ) {
+            val topBarHeight = if (isTv) 36.dp else 42.dp
+            val iconButtonSize = if (isTv) 32.dp else 40.dp
+            val iconSize = if (isTv) 20.dp else 24.dp
+            val titleFontSize = if (isTv) 15.sp else 18.sp
+            val searchBarHeight = if (isTv) 36.dp else 42.dp
+
             Box(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = if (isTv) 1.dp else 2.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 AnimatedContent(
@@ -636,7 +719,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 ) { searchActive ->
                     if (searchActive) {
-                        Row(modifier = Modifier.fillMaxWidth().height(38.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(modifier = Modifier.fillMaxWidth().height(searchBarHeight), verticalAlignment = Alignment.CenterVertically) {
                             var isBackFocused by remember { mutableStateOf(false) }
                             IconButton(
                                 onClick = {
@@ -644,31 +727,31 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                     viewModel.searchQuery.value = ""
                                 },
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(iconButtonSize)
                                     .onFocusChanged { isBackFocused = it.isFocused }
                                     .background(if (isBackFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent, CircleShape)
                                     .border(1.dp, if (isBackFocused) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.weight(1f).height(38.dp).border(1.dp, if (isSearchFocused) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
+                                modifier = Modifier.weight(1f).height(searchBarHeight).border(1.dp, if (isSearchFocused) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
                             ) {
-                                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(if (isTv) 18.dp else 22.dp))
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     Box(modifier = Modifier.weight(1f)) {
                                         if (searchQuery.isEmpty()) {
-                                            Text("Search channels...", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+                                            Text("Search channels...", fontSize = if (isTv) 12.sp else 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
                                         }
                                         BasicTextField(
                                             value = searchQuery,
                                             onValueChange = { viewModel.searchQuery.value = it },
                                             singleLine = true,
-                                            textStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onBackground),
+                                            textStyle = TextStyle(fontSize = if (isTv) 12.sp else 14.sp, color = MaterialTheme.colorScheme.onBackground),
                                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                             modifier = Modifier.fillMaxWidth().onFocusChanged { isSearchFocused = it.isFocused }.focusRequester(searchFocusRequester)
                                         )
@@ -678,44 +761,64 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                         IconButton(
                                             onClick = { viewModel.searchQuery.value = "" },
                                             modifier = Modifier
-                                                .size(24.dp)
+                                                .size(if (isTv) 24.dp else 32.dp)
                                                 .onFocusChanged { isClearFocused = it.isFocused }
                                                 .background(if (isClearFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent, CircleShape)
                                                 .border(1.dp, if (isClearFocused) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
                                         ) {
-                                            Icon(Icons.Filled.Clear, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Filled.Clear, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(if (isTv) 16.dp else 20.dp))
                                         }
                                     }
                                 }
                             }
                         }
                     } else {
-                        Row(modifier = Modifier.fillMaxWidth().height(38.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(modifier = Modifier.fillMaxWidth().height(topBarHeight), verticalAlignment = Alignment.CenterVertically) {
                             if (!isSidebarVisible) {
-                                var isMenuFocused by remember { mutableStateOf(false) }
+                                val isSidebarDpadEnabled = remember(settingsUpdateTrigger) { prefManager.myPrefs.omniEnableSidebarDpad }
+                                if (isSidebarDpadEnabled) {
+                                    var isMenuFocused by remember { mutableStateOf(false) }
+                                    IconButton(
+                                        onClick = { isSidebarVisible = true },
+                                        modifier = Modifier
+                                            .size(iconButtonSize)
+                                            .onFocusChanged { isMenuFocused = it.isFocused }
+                                            .background(if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent, RoundedCornerShape(8.dp))
+                                            .border(1.dp, if (isMenuFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.MenuOpen, "Expand Sidebar", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(iconSize))
+                                    }
+                                }
+                                var isPlayerSettingsFocused by remember { mutableStateOf(false) }
                                 IconButton(
-                                    onClick = { isSidebarVisible = true },
+                                    onClick = { showPlayerSettingsDialog = true },
                                     modifier = Modifier
-                                        .size(32.dp)
-                                        .onFocusChanged { isMenuFocused = it.isFocused }
-                                        .background(if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent, RoundedCornerShape(8.dp))
-                                        .border(1.dp, if (isMenuFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .size(iconButtonSize)
+                                        .onFocusChanged { isPlayerSettingsFocused = it.isFocused }
+                                        .background(if (isPlayerSettingsFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .border(1.dp, if (isPlayerSettingsFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
                                 ) {
-                                    Icon(Icons.Default.Menu, "Expand", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                    Icon(Icons.Default.SettingsSuggest, "Player Settings", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(iconSize))
                                 }
                             }
-                            Text("JioTV Go", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(horizontal = 8.dp))
+                            Text(
+                                text = "JioTV Go",
+                                fontSize = titleFontSize,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(start = 2.dp, end = 4.dp)
+                            )
                             Spacer(modifier = Modifier.weight(1f))
                             var isSearchIconFocused by remember { mutableStateOf(false) }
                             IconButton(
                                 onClick = { isSearchVisible = true },
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(iconButtonSize)
                                     .onFocusChanged { isSearchIconFocused = it.isFocused }
                                     .background(if (isSearchIconFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent, CircleShape)
                                     .border(1.dp, if (isSearchIconFocused) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
                             ) {
-                                Icon(Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                Icon(Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(iconSize))
                             }
                         }
                     }
@@ -724,7 +827,10 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
 
             if (channels.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -742,6 +848,29 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     )
 
                     Spacer(modifier = Modifier.width(4.dp))
+
+                    var favoritesFocused by remember { mutableStateOf(false) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .onFocusChanged { favoritesFocused = it.isFocused }
+                            .border(2.dp, if (favoritesFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
+                            .clickable {
+                                viewModel.favoritesOnly.value = !favoritesOnly
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                            Checkbox(
+                                checked = favoritesOnly,
+                                onCheckedChange = { checked ->
+                                    viewModel.favoritesOnly.value = checked
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text("Favorites", style = TextStyle(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface))
+                    }
 
                     var freeFocused by remember { mutableStateOf(false) }
                     Row(
@@ -770,7 +899,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                         }
                         Text("Free", style = TextStyle(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface))
                     }
-
+//////
                     var catchupFocused by remember { mutableStateOf(false) }
                     Row(
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -778,19 +907,22 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                             .onFocusChanged { catchupFocused = it.isFocused }
                             .border(2.dp, if (catchupFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
                             .clickable {
-                                freeJioCatchup = !freeJioCatchup
-                                prefManager.myPrefs.freeJioCatchup = freeJioCatchup
+                                val newVal = !freeJioCatchup
+                                freeJioCatchup = newVal
+                                prefManager.myPrefs.freeJioCatchup = newVal
                                 prefManager.savePreferences()
+                                settingsUpdateTrigger++
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                        CompositionLocalProvider(LocalOverscrollFactory provides null) {
                             Checkbox(
                                 checked = freeJioCatchup,
                                 onCheckedChange = { checked ->
                                     freeJioCatchup = checked
                                     prefManager.myPrefs.freeJioCatchup = checked
                                     prefManager.savePreferences()
+                                    settingsUpdateTrigger++
                                 },
                                 modifier = Modifier.size(18.dp)
                             )
@@ -848,7 +980,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                     scope.launch {
                                         isLoading = true
                                         try {
-                                            val fetched = withContext(Dispatchers.IO) { repository.fetchChannels(port) }
+                                            val fetched = withContext(Dispatchers.IO) { repository.fetchChannels(port, forceRefresh = true) }
                                             channels = fetched
                                             viewModel.setChannels(fetched)
                                             errorMessage = null
@@ -872,17 +1004,155 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                         Text("No channels match the current filter or search.", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 14.sp)
                     }
                 }
+                useHorizontalGrid -> {
+                    val categoryGroupedChannels = remember(filteredChannels) {
+                        val map = LinkedHashMap<String, MutableList<OmniChannel>>()
+                        for (channel in filteredChannels) {
+                            val cat = channel.group?.takeIf { it.isNotBlank() } ?: "Other"
+                            map.getOrPut(cat) { mutableListOf() }.add(channel)
+                        }
+                        map.entries.sortedWith(
+                            compareBy<Map.Entry<String, MutableList<OmniChannel>>> {
+                                if (it.key.equals("Favorites", ignoreCase = true)) 0 else 1
+                            }.thenBy { it.key }
+                        ).associate { it.key to it.value }
+                    }
+
+                    val horizontalCategoryListState = rememberLazyListState()
+
+                    LazyColumn(
+                        state = horizontalCategoryListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 16.dp, top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(categoryGroupedChannels.keys.toList(), key = { it }) { categoryName ->
+                            val catChannels = categoryGroupedChannels[categoryName] ?: emptyList()
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = getCategoryIcon(categoryName),
+                                        contentDescription = categoryName,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = categoryName,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "${catChannels.size}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+
+                                val itemHeight = if (isTv) 128.dp else 138.dp
+                                val rowsCount = if (horizontalGridRowCount > 0) horizontalGridRowCount else 1
+                                LazyHorizontalGrid(
+                                    rows = GridCells.Fixed(rowsCount),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth().height(itemHeight * rowsCount)
+                                ) {
+                                    lazyGridItemsIndexed(
+                                        items = catChannels,
+                                        key = { idx, channel -> channel.id ?: "${categoryName}_${channel.name}_$idx" }
+                                    ) { indexInCat, channel ->
+                                        val globalIndex = filteredChannels.indexOf(channel)
+                                        val isFav = channel.name != null && favoriteNames.contains(channel.name)
+                                        val isLeftmost = (indexInCat / rowsCount == 0)
+                                        val targetIndex = lastFocusedChannelIndex.coerceAtMost(filteredChannels.lastIndex.coerceAtLeast(0))
+                                        val isTargetFocusIndex = (globalIndex == targetIndex)
+
+                                        OmniChannelGridItem(
+                                            channel = channel, isFavorite = isFav,
+                                            isLeftmost = isLeftmost,
+                                            onLeftKey = { isSidebarVisible = true },
+                                            onFocusGained = {
+                                                if (globalIndex >= 0) lastFocusedChannelIndex = globalIndex
+                                            },
+                                            modifier = (if (isTargetFocusIndex) Modifier.focusRequester(restoreChannelFocusRequester) else Modifier)
+                                                .width(if (isTv) 124.dp else 136.dp),
+                                            onSelected = {
+                                                prefManager.myPrefs.currChannelName = channel.name
+                                                prefManager.myPrefs.currChannelUrl = channel.url ?: channel.m3u8Url ?: channel.mpdUrl
+                                                prefManager.savePreferences()
+                                                if (freeJioCatchup) {
+                                                    catchupChannelTarget = channel
+                                                } else {
+                                                    OmniDataManager.currentChannelList = filteredChannels
+                                                    if (PlayerCommandBus.isInPipMode) {
+                                                        try { PlayerCommandBus.requestClosePip() } catch (_: Exception) {}
+                                                    }
+                                                    val intent = Intent(context, OmniPlayerActivity::class.java).apply { putExtra("channel_index", if (globalIndex >= 0) globalIndex else 0) }
+                                                    context.startActivity(intent)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                val favStatus = favoritesStore.load().any { it.name == channel.name }
+                                                if (favStatus) {
+                                                    favoritesStore.remove(channel.name ?: "")
+                                                    Toast.makeText(context, "${channel.name} - removed from Favorites", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    favoritesStore.add(channel)
+                                                    Toast.makeText(context, "${channel.name} - added to Favorites", Toast.LENGTH_SHORT).show()
+                                                }
+                                                val updatedFavs = favoritesStore.load().map { it.name }.toSet()
+                                                viewModel.favoriteNames.value = updatedFavs
+                                                favoriteRefreshTick++
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 else -> {
-                    val currentFavorites = remember(favoriteRefreshTick) { favoritesStore.load().map { it.name }.toSet() }
+                    val configuration = LocalConfiguration.current
+                    val screenWidth = configuration.screenWidthDp
+                    val itemMinSize = if (isTv) 112 else 118
+                    val actualCols = if (gridColumnCount > 0) gridColumnCount else maxOf(1, (screenWidth - 16 + 6) / (itemMinSize + 6))
+
                     LazyVerticalGrid(
-                        columns = if (gridColumnCount > 0) GridCells.Fixed(gridColumnCount) else GridCells.Adaptive(minSize = if (isTv) 112.dp else 100.dp),
+                        state = channelGridState,
+                        columns = if (gridColumnCount > 0) GridCells.Fixed(gridColumnCount) else GridCells.Adaptive(minSize = if (isTv) 112.dp else 118.dp),
                         contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        itemsIndexed(filteredChannels) { index, channel ->
-                            val isFav = currentFavorites.contains(channel.name)
+                        itemsIndexed(
+                            items = filteredChannels,
+                            key = { index, channel -> channel.id ?: channel.name ?: index },
+                            contentType = { _, _ -> "channel_item" }
+                        ) { index, channel ->
+                            val isFav = channel.name != null && favoriteNames.contains(channel.name)
+                            val isLeftmost = (index % actualCols == 0)
+                            val targetIndex = lastFocusedChannelIndex.coerceAtMost(filteredChannels.lastIndex.coerceAtLeast(0))
+                            val isTargetFocusIndex = (index == targetIndex)
+
                             OmniChannelGridItem(
                                 channel = channel, isFavorite = isFav,
-                                modifier = if (index == 0) Modifier.focusRequester(firstChannelFocusRequester) else Modifier,
+                                isLeftmost = isLeftmost,
+                                onLeftKey = { isSidebarVisible = true },
+                                onFocusGained = { lastFocusedChannelIndex = index },
+                                modifier = if (isTargetFocusIndex) Modifier.focusRequester(restoreChannelFocusRequester) else Modifier,
                                 onSelected = {
                                     prefManager.myPrefs.currChannelName = channel.name
                                     prefManager.myPrefs.currChannelUrl = channel.url ?: channel.m3u8Url ?: channel.mpdUrl
@@ -907,7 +1177,9 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                         favoritesStore.add(channel)
                                         Toast.makeText(context, "${channel.name} - added to Favorites", Toast.LENGTH_SHORT).show()
                                     }
-                                    if (currentServer.url == FAVORITES_SERVER_URL) favoriteRefreshTick++
+                                    val updatedFavs = favoritesStore.load().map { it.name }.toSet()
+                                    viewModel.favoriteNames.value = updatedFavs
+                                    favoriteRefreshTick++
                                 }
                             )
                         }
@@ -943,12 +1215,14 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
             onDismiss = { showCategoryDialog = false },
             onConfirm = {
                 viewModel.selectedCategories.value = it
+                viewModel.sidebarSelectedCategory.value = null
                 prefManager.myPrefs.omniSelectedCategories = gson.toJson(it)
                 prefManager.savePreferences()
                 showCategoryDialog = false
             },
             onReset = {
                 viewModel.selectedCategories.value = emptySet()
+                viewModel.sidebarSelectedCategory.value = null
                 prefManager.myPrefs.omniSelectedCategories = "[]"
                 prefManager.savePreferences()
                 showCategoryDialog = false
@@ -1048,6 +1322,25 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
 
     if (showImportDialog) {
         OmniImportCredentialsDialog(context = context, onDismiss = { showImportDialog = false })
+    }
+
+    if (showPlayerSettingsDialog) {
+        OmniPlayerSettingsDialog(
+            prefManager = prefManager,
+            availableServers = availableServers,
+            currentServer = currentServer,
+            onServerSelected = { server ->
+                if (currentServer.url != server.url) currentServer = server
+            },
+            onDismiss = { showPlayerSettingsDialog = false },
+            onSettingsChanged = {
+                settingsUpdateTrigger++
+                favoriteRefreshTick++
+            },
+            onShowAppLogs = {
+                showLogDialog = true
+            }
+        )
     }
 }
 
@@ -1232,7 +1525,11 @@ fun OmniCatchupOverlay(
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = if (isTv) 320.dp else 280.dp), modifier = Modifier.fillMaxSize().weight(1f), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        itemsIndexed(epgList) { _, program ->
+                        itemsIndexed(
+                            items = epgList,
+                            key = { _, program -> program.srno },
+                            contentType = { _, _ -> "catchup_item" }
+                        ) { _, program ->
                             val currentTime = System.currentTimeMillis()
                             val isLive = currentTime >= program.startEpoch && currentTime <= program.endEpoch
                             OmniCatchupTile(
@@ -1284,24 +1581,23 @@ fun OmniChannelGridItem(
     channel: OmniChannel,
     isFavorite: Boolean,
     modifier: Modifier = Modifier,
+    isLeftmost: Boolean = false,
+    onLeftKey: (() -> Unit)? = null,
+    onFocusGained: (() -> Unit)? = null,
     onSelected: () -> Unit,
     onLongClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.1f else 1.0f)
+    var itemXPosition by remember { mutableFloatStateOf(-1f) }
 
     val scope = rememberCoroutineScope()
     var keyPressJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var isLongPressHandled by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val isTv = remember { DeviceUtils.isTvDevice(context) }
     val prefManager = remember { SkySharedPref.getInstance(context) }
-
-    val customImageLoader = remember {
-        coil.ImageLoader.Builder(context)
-            .okHttpClient { getSharedOkHttpClient(context) }
-            .build()
-    }
 
     val logoUrl = remember(channel.logo) {
         val url = channel.logo
@@ -1315,12 +1611,28 @@ fun OmniChannelGridItem(
         modifier = modifier
             .fillMaxWidth()
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onGloballyPositioned { coordinates ->
+                itemXPosition = coordinates.positionInParent().x
+            }
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused) {
+                    onFocusGained?.invoke()
+                }
+            }
             .clip(RoundedCornerShape(8.dp))
             .background(if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.1f) else Color.Transparent)
             .border(2.dp, if (isFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
 
             .onPreviewKeyEvent { event ->
+                if (event.key == Key.DirectionLeft && event.type == KeyEventType.KeyDown) {
+                    val isSidebarDpadEnabled = prefManager.myPrefs.omniEnableSidebarDpad
+                    val isAtLeftBoundary = isLeftmost && (itemXPosition < 0f || itemXPosition in 0f..35f)
+                    if (isSidebarDpadEnabled && isAtLeftBoundary && onLeftKey != null) {
+                        onLeftKey()
+                        return@onPreviewKeyEvent true
+                    }
+                }
                 val isActionKey = event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.DirectionCenter
                 if (isActionKey) {
                     when (event.type) {
@@ -1360,8 +1672,7 @@ fun OmniChannelGridItem(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 AsyncImage(
-                    model = logoUrl,                 // UPDATE THIS
-                    imageLoader = customImageLoader, // ADD THIS
+                    model = logoUrl,
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1424,11 +1735,11 @@ fun OmniChannelGridItem(
             Text(
                 text = channel.name ?: "Unknown Channel",
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 12.sp,
+                fontSize = if (isTv) 12.sp else 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 textAlign = TextAlign.Center,
-                lineHeight = 15.sp,
+                lineHeight = if (isTv) 15.sp else 17.sp,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1447,16 +1758,18 @@ fun OmniFilterPill(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
+    val context = LocalContext.current
+    val isTv = remember { DeviceUtils.isTvDevice(context) }
     var focused by remember { mutableStateOf(false) }
     val primary = MaterialTheme.colorScheme.primary
     val contentColor = MaterialTheme.colorScheme.onSurface
     Surface(
         modifier = modifier
-            .height(28.dp)
+            .height(if (isTv) 28.dp else 34.dp)
             .then(if (enabled) Modifier.onFocusChanged { focused = it.isFocused } else Modifier)
             .alpha(if (enabled) 1f else 0.35f)
             .clickable(enabled = enabled) { onClick() },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(if (isTv) 14.dp else 17.dp),
         color = if (active || focused) primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(
             if (active || focused) 2.dp else 1.dp,
@@ -1464,21 +1777,22 @@ fun OmniFilterPill(
         )
     ) {
         Row(
-            modifier = Modifier.fillMaxHeight().padding(start = 10.dp, end = 6.dp),
+            modifier = Modifier.fillMaxHeight().padding(start = if (isTv) 10.dp else 12.dp, end = if (isTv) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = label,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                fontSize = 11.sp,
+                fontSize = if (isTv) 11.sp else 12.sp,
                 color = contentColor
             )
+            Spacer(modifier = Modifier.width(2.dp))
             Icon(
                 Icons.Default.ArrowDropDown,
                 contentDescription = null,
                 tint = contentColor,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(if (isTv) 14.dp else 18.dp)
             )
         }
     }
@@ -1713,7 +2027,11 @@ fun MultiSelectFilterDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        items(options) { option ->
+                        items(
+                            items = options,
+                            key = { it },
+                            contentType = { "filter_item" }
+                        ) { option ->
                             FilterItemRow(
                                 label = option,
                                 isSelected = currentSelection.contains(option),
@@ -1928,15 +2246,6 @@ fun OmniCatchupTile(
 
     val localBaseURL = "${if (isHTTPS) "https" else "http"}://127.0.0.1:$localPORT"
 
-    // --- ADD IMAGE LOADER ---
-    val context = LocalContext.current
-    val customImageLoader = remember {
-        coil.ImageLoader.Builder(context)
-            .okHttpClient { getSharedOkHttpClient(context) }
-            .build()
-    }
-    // ------------------------
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1963,7 +2272,6 @@ fun OmniCatchupTile(
                 if (program.episodePoster.isNotBlank()) {
                     AsyncImage(
                         model = "$localBaseURL/jtvposter/${program.episodePoster}",
-                        imageLoader = customImageLoader, // ADD THIS
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -2090,6 +2398,7 @@ suspend fun resolveCatchupStream2(context: Context, renderUrl: String): Resolved
     return withContext(Dispatchers.IO) {
         try {
             val connection = URL(renderUrl).openConnection() as HttpURLConnection
+            connection.applyTrustAllSslIfHttps()
             connection.connectTimeout = 5000
             connection.readTimeout = 5000
             val html = connection.inputStream.bufferedReader().use { it.readText() }
@@ -2107,14 +2416,19 @@ suspend fun resolveCatchupStream2(context: Context, renderUrl: String): Resolved
             }
 
             if (playUrlMatch != null) {
-                val localBase = "http://127.0.0.1:${SkySharedPref.getInstance(context).myPrefs.jtvGoServerPort}"
+                val prefs = SkySharedPref.getInstance(context).myPrefs
+                val isHttps = prefs.isHTTPS
+                val localBase = "${if (isHttps) "https" else "http"}://127.0.0.1:${prefs.jtvGoServerPort}"
                 val absolutePlayUrl = if (playUrlMatch.startsWith("/")) "$localBase$playUrlMatch" else playUrlMatch
                 val absoluteLicenseUrl = licenseUrlMatch?.let {
                     if (it.isBlank()) null
                     else if (it.startsWith("/")) "$localBase$it"
                     else it
                 }
-                ResolvedCatchupStream(absolutePlayUrl, absoluteLicenseUrl)
+                ResolvedCatchupStream(
+                    ensureCorrectScheme(absolutePlayUrl, isHttps),
+                    ensureCorrectScheme(absoluteLicenseUrl, isHttps)
+                )
             } else {
                 null
             }
@@ -2714,4 +3028,98 @@ fun AutoOpenServerDialog(
         textContentColor = MaterialTheme.colorScheme.onBackground,
         titleContentColor = MaterialTheme.colorScheme.onBackground
     )
+}
+
+@Composable
+fun OmniSidebarCategoryItem(
+    label: String,
+    icon: ImageVector,
+    count: Int,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+    onRightKey: (() -> Unit)? = null,
+    onSelected: () -> Unit
+) {
+    val context = LocalContext.current
+    val isTv = remember { DeviceUtils.isTvDevice(context) }
+    var isFocused by remember { mutableStateOf(false) }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                when {
+                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                    isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    else -> Color.Transparent
+                }
+            )
+            .border(
+                1.dp,
+                when {
+                    isSelected -> MaterialTheme.colorScheme.primary
+                    isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                    else -> Color.Transparent
+                },
+                RoundedCornerShape(6.dp)
+            )
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.DirectionRight && event.type == KeyEventType.KeyDown) {
+                    onRightKey?.invoke()
+                    return@onPreviewKeyEvent true
+                }
+                false
+            }
+            .clickable { onSelected() }
+            .padding(horizontal = if (isTv) 12.dp else 14.dp, vertical = if (isTv) 10.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (isSelected || isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+            modifier = Modifier.size(if (isTv) 20.dp else 22.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = label,
+            color = if (isSelected || isFocused) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+            fontSize = if (isTv) 13.sp else 14.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (count > 0) {
+            Surface(
+                shape = CircleShape,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.padding(start = 6.dp)
+            ) {
+                Text(
+                    text = "$count",
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = if (isTv) 11.sp else 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = if (isTv) 8.dp else 10.dp, vertical = if (isTv) 2.dp else 4.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun getCategoryIcon(categoryName: String): ImageVector {
+    val name = categoryName.lowercase()
+    return when {
+        name.contains("movie") || name.contains("cinema") -> Icons.Default.Movie
+        name.contains("sport") || name.contains("cricket") || name.contains("football") -> Icons.Default.SportsSoccer
+        name.contains("news") -> Icons.Default.Newspaper
+        name.contains("music") || name.contains("song") -> Icons.Default.MusicNote
+        name.contains("kid") || name.contains("cartoon") || name.contains("animation") -> Icons.Default.ChildCare
+        name.contains("devotional") || name.contains("spiritual") || name.contains("bhakti") -> Icons.Default.SelfImprovement
+        name.contains("info") || name.contains("docu") || name.contains("knowledge") -> Icons.Default.MenuBook
+        name.contains("entertainment") || name.contains("general") -> Icons.Default.Tv
+        else -> Icons.Default.Category
+    }
 }

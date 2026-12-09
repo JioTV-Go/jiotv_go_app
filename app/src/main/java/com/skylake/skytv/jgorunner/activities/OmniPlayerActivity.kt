@@ -27,6 +27,7 @@ import com.skylake.skytv.jgorunner.utils.LogCollector
 
 class OmniPlayerActivity : ComponentActivity() {
     private var initialIndex by mutableIntStateOf(0)
+    private var intentTrigger by mutableIntStateOf(0)
     private var channelList: List<OmniChannel> = emptyList()
     private val prefManager by lazy { SkySharedPref.getInstance(this) }
     private val displayManager by lazy { getSystemService(Context.DISPLAY_SERVICE) as DisplayManager }
@@ -55,8 +56,13 @@ class OmniPlayerActivity : ComponentActivity() {
         LogCollector.log("OmniPlayerActivity: onCreate with ${channelList.size} channels, target index: $initialIndex")
         applyImmersive()
         setContent {
-            JGOTheme(themeOverride = prefManager.myPrefs.darkMODE) {
-                OmniPlayerScreen(preferenceManager = prefManager, channelList = channelList, initialIndex = initialIndex)
+            JGOTheme(themeMode = 1) { // 1 = Always Dark Mode
+                OmniPlayerScreen(
+                    preferenceManager = prefManager,
+                    channelList = channelList,
+                    initialIndex = initialIndex,
+                    intentTrigger = intentTrigger
+                )
             }
         }
 
@@ -87,6 +93,16 @@ class OmniPlayerActivity : ComponentActivity() {
                 }
             }
         )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        channelList = com.skylake.skytv.jgorunner.data.OmniDataManager.currentChannelList
+        val newIndex = intent.getIntExtra("channel_index", 0).coerceIn(0, maxOf(0, channelList.size - 1))
+        LogCollector.log("OmniPlayerActivity: onNewIntent target index: $newIndex")
+        initialIndex = newIndex
+        intentTrigger++
     }
 
     override fun onUserLeaveHint() {

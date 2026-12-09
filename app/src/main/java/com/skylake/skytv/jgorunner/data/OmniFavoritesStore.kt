@@ -14,20 +14,33 @@ data class OmniFavoriteEntry(
 class OmniFavoritesStore(private val pref: SkySharedPref) {
     private val gson = Gson()
     private val type = object : TypeToken<List<OmniFavoriteEntry>>() {}.type
+    private var cachedEntries: List<OmniFavoriteEntry>? = null
+    private var lastJson: String? = null
 
     fun load(): List<OmniFavoriteEntry> {
         val json = pref.myPrefs.omniFavoritesJson ?: "[]"
-        return try { gson.fromJson<List<OmniFavoriteEntry>>(json, type) ?: emptyList() } catch (_: Exception) { emptyList() }
+        if (cachedEntries != null && lastJson == json) {
+            return cachedEntries!!
+        }
+        val entries = try { gson.fromJson<List<OmniFavoriteEntry>>(json, type) ?: emptyList() } catch (_: Exception) { emptyList() }
+        cachedEntries = entries
+        lastJson = json
+        return entries
     }
 
     fun save(entries: List<OmniFavoriteEntry>) {
-        pref.myPrefs.omniFavoritesJson = gson.toJson(entries.distinctBy { it.id })
+        val distinct = entries.distinctBy { it.id }
+        val json = gson.toJson(distinct)
+        pref.myPrefs.omniFavoritesJson = json
         pref.savePreferences()
+        cachedEntries = distinct
+        lastJson = json
     }
 
     fun add(channel: OmniChannel): Boolean {
-        if (load().any { it.name == channel.name }) return false
-        save(load() + OmniFavoriteEntry(name = channel.name ?: "", url = channel.url))
+        val current = load()
+        if (current.any { it.name == channel.name }) return false
+        save(current + OmniFavoriteEntry(name = channel.name ?: "", url = channel.url))
         return true
     }
 
