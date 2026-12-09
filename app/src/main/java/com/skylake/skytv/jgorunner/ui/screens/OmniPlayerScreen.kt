@@ -268,13 +268,9 @@ fun OmniPlayerScreen(
 
     var useDrm by remember(currentIndex) {
         val ch = activeList.getOrNull(currentIndex)
-        val needsDrm = when {
-            ch?.licenseUrl?.isNotBlank() == true -> true
-            ch?.mpdUrl?.contains(".mpd", ignoreCase = true) == true -> true
-            ch?.url?.endsWith(".m3u8", ignoreCase = true) == true -> false
-            ch?.m3u8Url?.endsWith(".m3u8", ignoreCase = true) == true -> false
-            else -> ch?.requiresSubscription == true
-        }
+        val hasLicense = !ch?.licenseUrl.isNullOrBlank()
+        val isLocalMpd = ch?.mpdUrl?.contains("/live/mpd/") == true || ch?.url?.contains("/live/mpd/") == true
+        val needsDrm = hasLicense || isLocalMpd
         mutableStateOf(needsDrm)
     }
     var playbackTrigger by remember(currentIndex) { mutableIntStateOf(0) }
@@ -348,7 +344,8 @@ fun OmniPlayerScreen(
         DefaultTrackSelector(context).apply {
             setParameters(
                 buildUponParameters()
-                    .setForceHighestSupportedBitrate(true)
+                    .setAllowVideoNonSeamlessAdaptiveness(true)
+                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
             )
         }
     }
@@ -356,16 +353,17 @@ fun OmniPlayerScreen(
     val exoPlayer = remember {
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                2000,
-                15000,
-                800,
-                1200
+                /* minBufferMs = */ 1000,
+                /* maxBufferMs = */ 8000,
+                /* bufferForPlaybackMs = */ 250,
+                /* bufferForPlaybackAfterRebufferMs = */ 500
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             .build()
             .apply {
                 addListener(object : Player.Listener {
@@ -406,6 +404,7 @@ fun OmniPlayerScreen(
                             if (drmRetryCount >= 2) {
                                 LogCollector.log("OmniPlayer: DRM failed 2 times for ${activeChannel?.name}, falling back to HLS stream")
                                 useDrm = false
+                                playbackTrigger++
                             } else {
                                 LogCollector.log("OmniPlayer: DRM failed $drmRetryCount time(s), retrying...")
                                 prepare()
@@ -452,7 +451,29 @@ fun OmniPlayerScreen(
             }
     }
 
-    LaunchedEffect(currentIndex, useDrm, playbackTrigger) {
+    LaunchedEffect(isBuffering, activeChannel) {
+        if (isBuffering && playerError == null) {
+            delay(6000L)
+            if (isBuffering && exoPlayer.playbackState == Player.STATE_BUFFERING) {
+                LogCollector.log("OmniPlayer: Playback stall detected (>6s buffering for '${activeChannel?.name}'). Attempting auto-recovery...")
+                try {
+                    if (isMovieOrVod) {
+                        exoPlayer.seekTo(exoPlayer.currentPosition)
+                    } else {
+                        exoPlayer.seekToDefaultPosition()
+                    }
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                } catch (e: Exception) {
+                    LogCollector.logError("OmniPlayer: Stall auto-recovery failed: ${e.message}", e)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(currentIndex, playbackTrigger) {
+        delay(120L)
+
         val ch = activeList.getOrNull(currentIndex) ?: return@LaunchedEffect
         activeChannel = ch
         playerError = null
@@ -484,11 +505,12 @@ fun OmniPlayerScreen(
                 resolvedLicenseUrl = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(resolvedLicenseUrl, isHttpsMode)
             }
 
-            preferenceManager.myPrefs.currChannelName = ch.name
-            preferenceManager.myPrefs.currChannelUrl = rawPlaybackUrl
-            preferenceManager.savePreferences()
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                preferenceManager.myPrefs.currChannelName = ch.name
+                preferenceManager.myPrefs.currChannelUrl = rawPlaybackUrl
+                preferenceManager.savePreferences()
+            }
 
-            
             var playbackUrl = normalizePlaybackUrl(
                 context = context,
                 inputUrl = rawPlaybackUrl,
@@ -515,15 +537,15 @@ fun OmniPlayerScreen(
                 }
             }
 
-            
-            if (!useDrm) {
+            val effectiveDrm = useDrm && !resolvedLicenseUrl.isNullOrBlank()
+            if (!effectiveDrm) {
                 resolvedLicenseUrl = null
                 if (playbackUrl.contains("/live/mpd/")) {
                     playbackUrl = playbackUrl.replace("/live/mpd/", "/live/")
                 }
             }
 
-            val isDrm = !resolvedLicenseUrl.isNullOrBlank()
+            val isDrm = effectiveDrm
             val isDash = isDrm || playbackUrl.contains("/live/mpd/") || playbackUrl.contains(".mpd", ignoreCase = true)
             LogCollector.log("OmniPlayer: Preparing '${ch.name}' (DRM: $isDrm, DASH: $isDash, URL: $playbackUrl, License: $resolvedLicenseUrl)")
 
@@ -567,18 +589,23 @@ fun OmniPlayerScreen(
                     .build(drmCallback)
             }
 
-            val mediaSourceFactory = DefaultMediaSourceFactory(context)
-                .setDataSourceFactory(defaultDataSourceFactory)
-            if (drmSessionManager != null) {
-                mediaSourceFactory.setDrmSessionManagerProvider { drmSessionManager }
+            val mediaSource: androidx.media3.exoplayer.source.MediaSource = if (isDash) {
+                val dashSourceFactory = androidx.media3.exoplayer.dash.DashMediaSource.Factory(defaultDataSourceFactory)
+                if (drmSessionManager != null) {
+                    dashSourceFactory.setDrmSessionManagerProvider { drmSessionManager }
+                }
+                dashSourceFactory.createMediaSource(mediaItem)
+            } else {
+                androidx.media3.exoplayer.hls.HlsMediaSource.Factory(defaultDataSourceFactory)
+                    .setAllowChunklessPreparation(true)
+                    .createMediaSource(mediaItem)
             }
 
-            val mediaSource = mediaSourceFactory.createMediaSource(mediaItem)
             exoPlayer.stop()
             exoPlayer.setMediaSource(mediaSource)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
-            
+
             if (isTv) flashHud() else openController()
         } catch (e: Exception) {
             isBuffering = false
@@ -833,30 +860,6 @@ fun OmniPlayerScreen(
                                 }
                             }
                             Key.DirectionDown, Key.ChannelDown -> {
-                                if (panelOpen) return@onPreviewKeyEvent false
-                                if (showController && hasSeekBar) {
-                                    markControllerActivity()
-                                    return@onPreviewKeyEvent false
-                                }
-                                if (activeList.isNotEmpty()) {
-                                    currentIndex = (currentIndex - 1 + activeList.size) % activeList.size
-                                    if (showController) markControllerActivity() else flashHud()
-                                    return@onPreviewKeyEvent true
-                                }
-                            }
-                            Key.DirectionUp -> {
-                                if (panelOpen) return@onPreviewKeyEvent false
-                                if (showController && hasSeekBar) {
-                                    markControllerActivity()
-                                    return@onPreviewKeyEvent false
-                                }
-                                if (activeList.isNotEmpty()) {
-                                    currentIndex = (currentIndex + 1) % activeList.size
-                                    if (showController) markControllerActivity() else flashHud()
-                                    return@onPreviewKeyEvent true
-                                }
-                            }
-                            Key.DirectionDown -> {
                                 if (panelOpen) return@onPreviewKeyEvent false
                                 if (showController && hasSeekBar) {
                                     markControllerActivity()
@@ -1488,6 +1491,8 @@ fun OmniPlayerOverlay(
                     Text(text = formatTime(totalDuration), color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+            } else {
+                Spacer(modifier = Modifier.height(32.dp))
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {

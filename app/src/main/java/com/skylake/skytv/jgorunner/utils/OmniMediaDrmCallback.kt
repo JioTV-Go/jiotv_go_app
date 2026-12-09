@@ -83,7 +83,7 @@ class OmniMediaDrmCallback(
         LogCollector.log("DRM Key Request: POST $licenseUrl (Type: $contentType) Headers: [$headerLog]")
 
         var retryCount = 0
-        val maxRetries = 5
+        val maxRetries = 3
         while (retryCount <= maxRetries) {
             try {
                 val currentCall = httpClient.newCall(okRequest)
@@ -94,30 +94,28 @@ class OmniMediaDrmCallback(
                         return bodyBytes
                     }
 
-                    // Retry on common server errors or 403 (picky proxies)
-                    if (response.code == 502 || response.code == 504 || response.code == 500 || response.code == 503 || response.code == 403 || response.code == 429) {
+                    // Retry on common proxy/server errors (502, 504, 500, 503, 403, 429)
+                    if (response.code in listOf(500, 502, 503, 504, 403, 429)) {
                         if (retryCount < maxRetries) {
-                            val errBody = String(bodyBytes.take(1024).toByteArray()).filter { it.code in 32..126 }
+                            val errBody = String(bodyBytes.take(512).toByteArray()).filter { it.code in 32..126 }
                             LogCollector.log("DRM Server Error ${response.code} (Attempt ${retryCount + 1}/$maxRetries) for $licenseUrl. Body: $errBody")
                             retryCount++
-                            Thread.sleep(1000L + (retryCount * 1000L)) // Increased delay
-                            return@use // This will cause the while loop to continue
+                            val jitter = (Math.random() * 300).toLong()
+                            Thread.sleep((500L * retryCount) + jitter)
+                            return@use
                         }
                     }
 
-                    if (!response.isSuccessful) {
-                        val errBody = String(bodyBytes.take(1024).toByteArray()).filter { it.code in 32..126 }
-                        LogCollector.log("DRM Final Error ${response.code}: $errBody")
-                        throw Exception("License server error: ${response.code}")
-                    }
-
-                    return bodyBytes
+                    val errBody = String(bodyBytes.take(512).toByteArray()).filter { it.code in 32..126 }
+                    LogCollector.log("DRM Final Error ${response.code}: $errBody")
+                    throw Exception("License server error: ${response.code}")
                 }
             } catch (e: Exception) {
                 if (retryCount < maxRetries && (e is java.io.IOException || e is java.net.SocketTimeoutException)) {
                     LogCollector.log("DRM Network Error: ${e.message}, retrying (${retryCount + 1}/$maxRetries)...")
                     retryCount++
-                    Thread.sleep(1500)
+                    val jitter = (Math.random() * 300).toLong()
+                    Thread.sleep(800L + jitter)
                 } else {
                     LogCollector.log("DRM Exception: ${e.message}")
                     throw e
