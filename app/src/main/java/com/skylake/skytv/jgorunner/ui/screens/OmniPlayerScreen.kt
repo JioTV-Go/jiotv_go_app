@@ -204,7 +204,8 @@ fun OmniPlayerScreen(
     preferenceManager: SkySharedPref,
     channelList: List<OmniChannel>,
     initialIndex: Int,
-    serverUrl: String? = null
+    serverUrl: String? = null,
+    intentTrigger: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -221,7 +222,7 @@ fun OmniPlayerScreen(
     val okHttpClient = remember { getSharedOkHttpClient(context) }
 
     var activeList by remember { mutableStateOf(channelList) }
-    var currentIndex by remember(initialIndex) { mutableIntStateOf(initialIndex) }
+    var currentIndex by remember(initialIndex, intentTrigger) { mutableIntStateOf(initialIndex) }
     var activeChannel by remember(currentIndex) {
         mutableStateOf(activeList.getOrNull(currentIndex))
     }
@@ -423,6 +424,31 @@ fun OmniPlayerScreen(
                         }
                     }
                 })
+            }.apply {
+                val prefAudioLang = preferenceManager.myPrefs.omniPreferredAudioLanguage
+                if (!prefAudioLang.isNullOrBlank() && !prefAudioLang.equals("Auto", ignoreCase = true)) {
+                    val langCode = when (prefAudioLang.lowercase()) {
+                        "english" -> "eng"
+                        "hindi" -> "hin"
+                        "tamil" -> "tam"
+                        "telugu" -> "tel"
+                        "bengali" -> "ben"
+                        "malayalam" -> "mal"
+                        "kannada" -> "kan"
+                        "marathi" -> "mar"
+                        "gujarati" -> "guj"
+                        "punjabi" -> "pan"
+                        "bhojpuri" -> "bho"
+                        "urdu" -> "urd"
+                        "odia" -> "ori"
+                        "assamese" -> "asm"
+                        else -> prefAudioLang
+                    }
+                    val params = trackSelectionParameters.buildUpon()
+                        .setPreferredAudioLanguage(langCode)
+                        .build()
+                    trackSelectionParameters = params
+                }
             }
     }
 
@@ -453,13 +479,9 @@ fun OmniPlayerScreen(
             }
 
             val isHttpsMode = preferenceManager.myPrefs.isHTTPS
-            if (isHttpsMode) {
-                if (rawPlaybackUrl.contains("127.0.0.1") || rawPlaybackUrl.contains("localhost")) {
-                    rawPlaybackUrl = rawPlaybackUrl.replace("http://", "https://")
-                }
-                if (resolvedLicenseUrl != null && (resolvedLicenseUrl.contains("127.0.0.1") || resolvedLicenseUrl.contains("localhost"))) {
-                    resolvedLicenseUrl = resolvedLicenseUrl.replace("http://", "https://")
-                }
+            rawPlaybackUrl = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(rawPlaybackUrl, isHttpsMode)
+            if (resolvedLicenseUrl != null) {
+                resolvedLicenseUrl = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(resolvedLicenseUrl, isHttpsMode)
             }
 
             preferenceManager.myPrefs.currChannelName = ch.name
@@ -1256,11 +1278,11 @@ fun OmniPlayerOverlay(
         }
     }
 
-    LaunchedEffect(autoFocusSeekBar, isTv) {
+    LaunchedEffect(autoFocusSeekBar, isTv, duration) {
         if (!isTv) return@LaunchedEffect
         delay(80)
         val landedOnSeekBar =
-            autoFocusSeekBar && runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
+            autoFocusSeekBar && duration > 0 && runCatching { seekBarFocusRequester.requestFocus() }.isSuccess
         if (!landedOnSeekBar) runCatching { focusRequester.requestFocus() }
     }
 
@@ -1709,6 +1731,7 @@ fun OmniSidePanel(
         modifier = Modifier
             .fillMaxHeight()
             .width(300.dp)
+            .focusRequester(focusRequester)
             .clip(RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
             .background(
                 Brush.horizontalGradient(
@@ -1776,7 +1799,6 @@ fun OmniSidePanel(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(if (isSelected) Modifier.focusRequester(focusRequester) else Modifier)
                             .scale(scale)
                             .clip(RoundedCornerShape(10.dp))
                             .onFocusChanged { isFocused = it.isFocused }
@@ -1923,6 +1945,7 @@ fun OmniSettingsPanel(
         modifier = Modifier
             .fillMaxHeight()
             .width(300.dp)
+            .focusRequester(focusRequester)
             .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
             .background(
                 Brush.horizontalGradient(
@@ -1978,7 +2001,7 @@ fun OmniSettingsPanel(
             ) {
                 item {
                     val currentLabel = modes.find { it.second == currentResizeMode }?.first ?: "Fit"
-                    SettingsActionItemCompact("Aspect Ratio: $currentLabel", Icons.Default.AspectRatio, modifier = Modifier.focusRequester(focusRequester)) {
+                    SettingsActionItemCompact("Aspect Ratio: $currentLabel", Icons.Default.AspectRatio) {
                         val currentIndex = modes.indexOfFirst { it.second == currentResizeMode }
                         val nextIndex = (currentIndex + 1) % modes.size
                         onResizeModeChange(modes[nextIndex].second)

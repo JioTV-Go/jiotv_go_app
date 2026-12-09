@@ -97,6 +97,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
@@ -365,7 +366,7 @@ fun ExoPlayJetScreen(
                     exoPlayer.playWhenReady = !exoPlayer.playWhenReady
                 } finally {
                     PlayerCommandBus.notifyStateChanged()
-                    
+
                 }
             },
             next = {
@@ -419,7 +420,7 @@ fun ExoPlayJetScreen(
                     }
                 }
 
-                
+
                 if (!found && !url.isNullOrEmpty()) {
                     exoPlayer.stop()
                     exoPlayer.clearMediaItems()
@@ -1149,10 +1150,7 @@ fun initializePlayer(
     onError: (String) -> Unit
 ): ExoPlayer {
 
-    val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-        .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(8000)
-        .setReadTimeoutMs(8000)
+    val httpDataSourceFactory = OkHttpDataSource.Factory(getSharedOkHttpClient(context))
 
     val renderersFactory = DefaultRenderersFactory(context)
         .setEnableDecoderFallback(true)
@@ -1168,6 +1166,32 @@ fun initializePlayer(
     val player = ExoPlayer.Builder(context, renderersFactory)
         .setLoadControl(loadControl)
         .build()
+
+    val prefManager = SkySharedPref.getInstance(context)
+    val prefAudioLang = prefManager.myPrefs.omniPreferredAudioLanguage
+    if (!prefAudioLang.isNullOrBlank() && !prefAudioLang.equals("Auto", ignoreCase = true)) {
+        val langCode = when (prefAudioLang.lowercase()) {
+            "english" -> "eng"
+            "hindi" -> "hin"
+            "tamil" -> "tam"
+            "telugu" -> "tel"
+            "bengali" -> "ben"
+            "malayalam" -> "mal"
+            "kannada" -> "kan"
+            "marathi" -> "mar"
+            "gujarati" -> "guj"
+            "punjabi" -> "pan"
+            "bhojpuri" -> "bho"
+            "urdu" -> "urd"
+            "odia" -> "ori"
+            "assamese" -> "asm"
+            else -> prefAudioLang
+        }
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setPreferredAudioLanguage(langCode)
+            .build()
+    }
 
     var useDrmFallback = false
     val maxRetries = 2
@@ -1276,11 +1300,7 @@ fun createL3MediaSourceFactory(
     headers: Map<String, String> = emptyMap()
 ): DefaultMediaSourceFactory {
 
-    val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent(userAgent)
-        .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(8000)
-        .setReadTimeoutMs(8000)
+    val httpDataSourceFactory = OkHttpDataSource.Factory(getSharedOkHttpClient(context))
         .setDefaultRequestProperties(headers)
 
     val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)

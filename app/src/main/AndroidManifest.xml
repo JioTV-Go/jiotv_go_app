@@ -122,6 +122,7 @@
             android:exported="false"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
             android:supportsPictureInPicture="true"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.JGO">
         </activity>
 
