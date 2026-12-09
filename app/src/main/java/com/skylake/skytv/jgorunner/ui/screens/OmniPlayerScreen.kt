@@ -404,7 +404,6 @@ fun OmniPlayerScreen(
                             if (drmRetryCount >= 2) {
                                 LogCollector.log("OmniPlayer: DRM failed 2 times for ${activeChannel?.name}, falling back to HLS stream")
                                 useDrm = false
-                                playbackTrigger++
                             } else {
                                 LogCollector.log("OmniPlayer: DRM failed $drmRetryCount time(s), retrying...")
                                 prepare()
@@ -471,9 +470,7 @@ fun OmniPlayerScreen(
         }
     }
 
-    LaunchedEffect(currentIndex, playbackTrigger) {
-        delay(120L)
-
+    LaunchedEffect(currentIndex, useDrm, playbackTrigger) {
         val ch = activeList.getOrNull(currentIndex) ?: return@LaunchedEffect
         activeChannel = ch
         playerError = null
@@ -860,6 +857,30 @@ fun OmniPlayerScreen(
                                 }
                             }
                             Key.DirectionDown, Key.ChannelDown -> {
+                                if (panelOpen) return@onPreviewKeyEvent false
+                                if (showController && hasSeekBar) {
+                                    markControllerActivity()
+                                    return@onPreviewKeyEvent false
+                                }
+                                if (activeList.isNotEmpty()) {
+                                    currentIndex = (currentIndex - 1 + activeList.size) % activeList.size
+                                    if (showController) markControllerActivity() else flashHud()
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            Key.DirectionUp -> {
+                                if (panelOpen) return@onPreviewKeyEvent false
+                                if (showController && hasSeekBar) {
+                                    markControllerActivity()
+                                    return@onPreviewKeyEvent false
+                                }
+                                if (activeList.isNotEmpty()) {
+                                    currentIndex = (currentIndex + 1) % activeList.size
+                                    if (showController) markControllerActivity() else flashHud()
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            Key.DirectionDown -> {
                                 if (panelOpen) return@onPreviewKeyEvent false
                                 if (showController && hasSeekBar) {
                                     markControllerActivity()

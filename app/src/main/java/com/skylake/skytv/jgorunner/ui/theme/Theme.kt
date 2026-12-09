@@ -43,16 +43,12 @@ private val LightColorScheme = lightColorScheme(
 @Composable
 fun JGOTheme(
     themeMode: Int = 1,
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val useDarkTheme = when (themeMode) {
-        1 -> true
-        2 -> false
-        else -> darkTheme
-    }
+    val useDarkTheme = true
 
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {

@@ -587,20 +587,6 @@ fun OmniPlayerSettingsDialog(
 
                             SettingsCategoryTab.OTHER_SYSTEM -> {
                                 item {
-                                    PlayerSettingsToggleItem(
-                                        title = "Dark Mode (Always On)",
-                                        subtitle = "App is always in dark mode",
-                                        icon = Icons.Default.DarkMode,
-                                        checked = true,
-                                        onCheckedChange = {
-                                            prefManager.myPrefs.darkMODE = true
-                                            prefManager.myPrefs.themeMode = 1
-                                            prefManager.savePreferences()
-                                            onSettingsChanged()
-                                        }
-                                    )
-                                }
-                                item {
                                     var checked by remember(prefManager.myPrefs.omniAutoStartAppOnBoot) {
                                         mutableStateOf(prefManager.myPrefs.omniAutoStartAppOnBoot)
                                     }

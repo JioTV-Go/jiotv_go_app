@@ -245,8 +245,8 @@ fun Main_Layout(context: Context, reloadTrigger: Int) {
                                     selected = isChipSelected,
                                     borderColor = if (isFocused) GoldColor else MaterialTheme.colorScheme.outline,
                                     selectedBorderColor = if (isFocused) GoldColor else MaterialTheme.colorScheme.primary,
-                                    borderWidth = if (isFocused) 2.dp else 1.dp,
-                                    selectedBorderWidth = if (isFocused) 2.dp else 1.dp
+                                    borderWidth = 2.dp,
+                                    selectedBorderWidth = 2.dp
                                 )
                             )
 

@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -218,8 +219,12 @@ class OmniMainViewModel(
     }
 
     class Factory(private val pref: SkySharedPref) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return OmniMainViewModel(pref) as T
+            if (modelClass.isAssignableFrom(OmniMainViewModel::class.java)) {
+                return OmniMainViewModel(pref) as T
+            }
+            throw IllegalArgumentException("Unknown ViewModel class")
         }
     }
 }
@@ -524,7 +529,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Categories", color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text("Filter channel group", color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f), fontSize = 11.sp)
+//                        Text("Filter channel group", color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f), fontSize = 11.sp)
                     }
                     val hasActiveFilters = selectedCategories.isNotEmpty() || selectedLanguages.isNotEmpty() || favoritesOnly
                     if (hasActiveFilters) {
@@ -637,7 +642,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                     }
                                     lastFocusedChannelIndex = 0
                                     try { restoreChannelFocusRequester.requestFocus() } catch (_: Exception) {}
-                                    if (!isTv) isSidebarVisible = false
+                                    isSidebarVisible = false
                                 }
                             )
                         }
@@ -658,7 +663,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                 }
                                 lastFocusedChannelIndex = 0
                                 try { restoreChannelFocusRequester.requestFocus() } catch (_: Exception) {}
-                                if (!isTv) isSidebarVisible = false
+                                isSidebarVisible = false
                             }
                         )
                     }
@@ -679,7 +684,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                 }
                                 lastFocusedChannelIndex = 0
                                 try { restoreChannelFocusRequester.requestFocus() } catch (_: Exception) {}
-                                if (!isTv) isSidebarVisible = false
+                                isSidebarVisible = false
                             }
                         )
                     }
@@ -946,13 +951,13 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
             when {
                 isLoading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+//                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                            if (errorMessage != null) {
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text(errorMessage!!, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 12.sp)
-                            }
-                        }
+//                            if (errorMessage != null) {
+//                                Spacer(modifier = Modifier.height(16.dp))
+//                                Text(errorMessage!!, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 12.sp)
+//                            }
+//                        }
                     }
                 }
                 currentServer.url == FAVORITES_SERVER_URL && channels.isEmpty() -> {
@@ -1560,7 +1565,7 @@ fun OmniCatchupOverlay(
                     var isFocused by remember { mutableStateOf(false) }
                     FilterChip(
                         selected = isSelected, onClick = { selectedOffset = offset }, label = { Text(label, fontSize = 12.sp) }, shape = RoundedCornerShape(8.dp), modifier = Modifier.onFocusChanged { isFocused = it.isFocused },
-                        border = FilterChipDefaults.filterChipBorder(enabled = true, selected = isSelected, borderColor = if (isFocused) MaterialTheme.colorScheme.primary else Color.Transparent, selectedBorderColor = if (isFocused) MaterialTheme.colorScheme.primary else Color.Transparent, borderWidth = if (isFocused) 2.dp else 0.dp, selectedBorderWidth = if (isFocused) 2.dp else 0.dp),
+                        border = FilterChipDefaults.filterChipBorder(enabled = true, selected = isSelected, borderColor = if (isFocused) MaterialTheme.colorScheme.primary else Color.Transparent, selectedBorderColor = if (isFocused) MaterialTheme.colorScheme.primary else Color.Transparent, borderWidth = 2.dp, selectedBorderWidth = 2.dp),
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary, selectedLabelColor = MaterialTheme.colorScheme.onPrimary, containerColor = MaterialTheme.colorScheme.surfaceVariant)
                     )
                 }
@@ -3189,7 +3194,7 @@ private fun getCategoryIcon(categoryName: String): ImageVector {
         name.contains("music") || name.contains("song") -> Icons.Default.MusicNote
         name.contains("kid") || name.contains("cartoon") || name.contains("animation") -> Icons.Default.ChildCare
         name.contains("devotional") || name.contains("spiritual") || name.contains("bhakti") -> Icons.Default.SelfImprovement
-        name.contains("info") || name.contains("docu") || name.contains("knowledge") -> Icons.Default.MenuBook
+        name.contains("info") || name.contains("docu") || name.contains("knowledge") -> Icons.AutoMirrored.Filled.MenuBook
         name.contains("entertainment") || name.contains("general") -> Icons.Default.Tv
         else -> Icons.Default.Category
     }
