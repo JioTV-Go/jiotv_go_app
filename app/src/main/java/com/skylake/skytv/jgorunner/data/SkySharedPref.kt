@@ -130,6 +130,7 @@ class SkySharedPref(context: Context) {
             putBoolean("omni_enable_sidebar_dpad", prefs.omniEnableSidebarDpad)
             putBoolean("omni_use_horizontal_grid", prefs.omniUseHorizontalGrid)
             putInt("omni_horizontal_grid_row_count", prefs.omniHorizontalGridRowCount)
+            putString("omni_horizontal_category_order", prefs.omniHorizontalCategoryOrder)
             putBoolean("isHTTPS", prefs.isHTTPS)
         }
     }
@@ -224,6 +225,7 @@ class SkySharedPref(context: Context) {
             omniEnableSidebarDpad = sharedPreferences.getBoolean("omni_enable_sidebar_dpad", true),
             omniUseHorizontalGrid = sharedPreferences.getBoolean("omni_use_horizontal_grid", false),
             omniHorizontalGridRowCount = sharedPreferences.getInt("omni_horizontal_grid_row_count", 1),
+            omniHorizontalCategoryOrder = sharedPreferences.getString("omni_horizontal_category_order", null),
             isHTTPS = sharedPreferences.getBoolean("isHTTPS", false)
         )
     }
@@ -328,6 +330,7 @@ class SkySharedPref(context: Context) {
         var omniEnableSidebarDpad: Boolean = true,
         var omniUseHorizontalGrid: Boolean = false,
         var omniHorizontalGridRowCount: Int = 1,
+        var omniHorizontalCategoryOrder: String? = null,
         var isHTTPS: Boolean = false,
     )
 }

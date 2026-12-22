@@ -80,24 +80,94 @@ import com.skylake.skytv.jgorunner.utils.LogCollector
 import com.skylake.skytv.jgorunner.utils.DeviceUtils
 import com.skylake.skytv.jgorunner.utils.SafeDns
 import com.skylake.skytv.jgorunner.utils.OmniMediaDrmCallback
-import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
+import androidx.media3.exoplayer.drm.ExoMediaDrm
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.MediaDrmCallback
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.skylake.skytv.jgorunner.utils.normalizePlaybackUrl
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.InetAddress
 import java.util.Calendar
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val OMNI_TAG = "OmniPlayerScreen"
 private const val CONTROLS_IDLE_TIMEOUT_MS = 5000L
 
+
+private const val PLAYER_CALL_TAG = "omni_player_stream"
+private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+
+private enum class OmniStreamType { DASH_WIDEVINE, HLS_PLAIN }
+
+private class TaggedCallFactory(
+    private val client: OkHttpClient
+) : Call.Factory {
+    override fun newCall(request: Request): Call {
+        val tagged = request.newBuilder()
+            .tag(String::class.java, PLAYER_CALL_TAG)
+            .build()
+        return client.newCall(tagged)
+    }
+
+    fun cancelActiveStreamCalls() {
+        for (call in client.dispatcher.queuedCalls()) {
+            if (call.request().tag(String::class.java) == PLAYER_CALL_TAG) call.cancel()
+        }
+        for (call in client.dispatcher.runningCalls()) {
+            if (call.request().tag(String::class.java) == PLAYER_CALL_TAG) call.cancel()
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class DynamicMediaDrmCallback : MediaDrmCallback {
+    @Volatile
+    var delegate: MediaDrmCallback? = null
+
+    override fun executeProvisionRequest(
+        uuid: UUID,
+        request: ExoMediaDrm.ProvisionRequest
+    ): ByteArray {
+        val active = delegate ?: throw IllegalStateException("No active DRM callback")
+        return active.executeProvisionRequest(uuid, request)
+    }
+
+    override fun executeKeyRequest(
+        uuid: UUID,
+        request: ExoMediaDrm.KeyRequest
+    ): ByteArray {
+        val active = delegate ?: throw IllegalStateException("No active DRM callback")
+        return active.executeKeyRequest(uuid, request)
+    }
+}
+
+private fun isPrivateOrLoopbackHost(url: String): Boolean {
+    return url.contains("127.0.0.1") ||
+        url.contains("localhost", ignoreCase = true) ||
+        url.contains("192.168.") ||
+        url.contains("10.")
+}
 
 @SuppressLint("StaticFieldLeak")
 private var sharedOkHttpClient: OkHttpClient? = null
@@ -109,12 +179,32 @@ fun getSharedOkHttpClient(context: Context): OkHttpClient {
 }
 
 private fun buildOkHttpClient(context: Context): OkHttpClient {
-    val androidId = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: ""
+    val androidId = android.provider.Settings.Secure.getString(
+        context.contentResolver,
+        android.provider.Settings.Secure.ANDROID_ID
+    ) ?: ""
+
+    val dispatcher = Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 24
+    }
+
+    val fastDns = Dns { hostname ->
+        if (hostname.equals("localhost", ignoreCase = true) || IPV4_REGEX.matches(hostname)) {
+            listOf(InetAddress.getByName(hostname))
+        } else {
+            SafeDns.lookup(hostname)
+        }
+    }
 
     val builder = OkHttpClient.Builder()
-        .connectTimeout(35, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .dns(SafeDns)
+        .dispatcher(dispatcher)
+        .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .dns(fastDns)
         .followRedirects(false)
         .followSslRedirects(false)
 
@@ -129,23 +219,25 @@ private fun buildOkHttpClient(context: Context): OkHttpClient {
                 override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
             }
         )
-        val sslContext = javax.net.ssl.SSLContext.getInstance("SSL").apply {
+        val sslContext = javax.net.ssl.SSLContext.getInstance("TLS").apply {
             init(null, trustAllCerts, java.security.SecureRandom())
         }
         builder.sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as javax.net.ssl.X509TrustManager)
         builder.hostnameVerifier { _, _ -> true }
     } catch (e: Exception) {
-        Log.e("OmniPlayerScreen", "Failed to configure trust-all SSL", e)
+        Log.e(OMNI_TAG, "Failed to configure trust-all SSL", e)
     }
+
+    val jioUA = "JioTV/7.0.8 (Linux; Android 13; Pixel 7 Pro Build/TQ1A.221205.011; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/110.0.5481.64 Mobile Safari/537.36"
 
     builder.addInterceptor { chain ->
         var request = chain.request()
         val url = request.url.toString()
-        val reqBuilder = request.newBuilder()
 
-        val jioUA = "JioTV/7.0.8 (Linux; Android 13; Pixel 7 Pro Build/TQ1A.221205.011; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/110.0.5481.64 Mobile Safari/537.36"
-
-        if (url.contains("jio.com", true) || url.contains("jio.dev", true) || url.contains("webplay.fun", true) || url.contains("jiotv.jio.com", true)) {
+        if (url.contains("jio.com", true) || url.contains("jio.dev", true) ||
+            url.contains("webplay.fun", true) || url.contains("jiotv.jio.com", true)
+        ) {
+            val reqBuilder = request.newBuilder()
             if (request.header("User-Agent").isNullOrBlank()) reqBuilder.header("User-Agent", jioUA)
             if (request.header("os").isNullOrBlank()) reqBuilder.header("os", "android")
             if (request.header("devicetype").isNullOrBlank()) reqBuilder.header("devicetype", "phone")
@@ -156,9 +248,11 @@ private fun buildOkHttpClient(context: Context): OkHttpClient {
             if (request.header("X-Jio-Network-Type").isNullOrBlank()) reqBuilder.header("X-Jio-Network-Type", "WIFI")
             if (request.header("X-Requested-With").isNullOrBlank()) reqBuilder.header("X-Requested-With", "com.jio.jiotv")
             if (request.header("Referer").isNullOrBlank()) reqBuilder.header("Referer", "https://jiotv.jio.com/")
+            request = reqBuilder.build()
         }
 
-        request = reqBuilder.build()
+        var response = chain.proceed(request)
+        if (!response.isRedirect) return@addInterceptor response
 
         val referer = request.header("Referer")
         val origin = request.header("Origin")
@@ -166,28 +260,21 @@ private fun buildOkHttpClient(context: Context): OkHttpClient {
         val cookie = request.header("Cookie")
         val xRequestedWith = request.header("X-Requested-With")
 
-        var response = chain.proceed(request)
         var tryCount = 0
-        while (response.isRedirect && tryCount < 10) {
+        while (response.isRedirect && tryCount < 8) {
             var newUrl = response.header("Location") ?: break
-            if (!newUrl.startsWith("http://", ignoreCase = true) && !newUrl.startsWith("https://", ignoreCase = true)) {
-                try {
-                    val baseHttpUrl = request.url
-                    val resolved = baseHttpUrl.resolve(newUrl)
-                    if (resolved != null) {
-                        newUrl = resolved.toString()
-                    }
-                } catch (_: java.lang.Exception) {}
+            if (!newUrl.startsWith("http://", true) && !newUrl.startsWith("https://", true)) {
+                request.url.resolve(newUrl)?.let { newUrl = it.toString() }
             }
             response.close()
 
-            val newReqBuilder = request.newBuilder().url(newUrl)
-            if (!referer.isNullOrBlank()) newReqBuilder.header("Referer", referer)
-            if (!origin.isNullOrBlank()) newReqBuilder.header("Origin", origin)
-            if (!userAgent.isNullOrBlank()) newReqBuilder.header("User-Agent", userAgent)
-            if (!cookie.isNullOrBlank()) newReqBuilder.header("Cookie", cookie)
-            if (!xRequestedWith.isNullOrBlank()) newReqBuilder.header("X-Requested-With", xRequestedWith)
-            request = newReqBuilder.build()
+            val nextReq = request.newBuilder().url(newUrl)
+            if (!referer.isNullOrBlank()) nextReq.header("Referer", referer)
+            if (!origin.isNullOrBlank()) nextReq.header("Origin", origin)
+            if (!userAgent.isNullOrBlank()) nextReq.header("User-Agent", userAgent)
+            if (!cookie.isNullOrBlank()) nextReq.header("Cookie", cookie)
+            if (!xRequestedWith.isNullOrBlank()) nextReq.header("X-Requested-With", xRequestedWith)
+            request = nextReq.build()
             response = chain.proceed(request)
             tryCount++
         }
@@ -220,12 +307,17 @@ fun OmniPlayerScreen(
     }
 
     val okHttpClient = remember { getSharedOkHttpClient(context) }
+    val streamCallFactory = remember(okHttpClient) { TaggedCallFactory(okHttpClient) }
 
-    var activeList by remember { mutableStateOf(channelList) }
+    val activeList = channelList
     var currentIndex by remember(initialIndex, intentTrigger) { mutableIntStateOf(initialIndex) }
-    var activeChannel by remember(currentIndex) {
+    var activeChannel by remember(currentIndex, activeList) {
         mutableStateOf(activeList.getOrNull(currentIndex))
     }
+
+    var hasLoadedInitialChannel by remember { mutableStateOf(false) }
+
+    var qualityMaxHeight by remember { mutableIntStateOf(preferenceManager.myPrefs.omniQualityMaxHeight) }
 
     val rootFocusRequester = remember { FocusRequester() }
     val overlayFocusRequester = remember { FocusRequester() }
@@ -236,30 +328,24 @@ fun OmniPlayerScreen(
     var showChannelPanel by remember { mutableStateOf(false) }
     var showSettingsPanel by remember { mutableStateOf(false) }
 
-    
     var selectedSubtitleLabel by remember(currentIndex) { mutableStateOf("Off") }
-    
     var selectedAudioLabel by remember(currentIndex) { mutableStateOf<String?>(null) }
-    
     var currentPlaybackSpeed by remember(currentIndex) { mutableFloatStateOf(1.0f) }
 
-    
     var seekIndicatorForward by remember { mutableStateOf(true) }
     var seekIndicatorSeconds by remember { mutableIntStateOf(0) }
     var showSeekIndicator by remember { mutableStateOf(false) }
     var seekIndicatorJob by remember { mutableStateOf<Job?>(null) }
 
     var panelSelectedIndex by remember { mutableIntStateOf(currentIndex) }
-    
+
     var showController by remember { mutableStateOf(false) }
-    
     var showHud by remember { mutableStateOf(false) }
-    
+
     var controllerActivityTick by remember { mutableLongStateOf(0L) }
     var hudActivityTick by remember { mutableLongStateOf(0L) }
     var playerError by remember { mutableStateOf<String?>(null) }
 
-    
     var isBuffering by remember { mutableStateOf(true) }
 
     var numericBuffer by remember { mutableStateOf("") }
@@ -294,20 +380,16 @@ fun OmniPlayerScreen(
         ch.name?.contains("[Catchup]", ignoreCase = true) == true || ch.url?.contains("/catchup/") == true
     }
 
-    
-    /** Opens the controller (or keeps it open) and restarts its idle countdown. */
     fun openController() {
         showHud = false
         showController = true
         controllerActivityTick++
     }
 
-    /** Any key press or focus move while the controller is open restarts the countdown. */
     fun markControllerActivity() {
         if (showController) controllerActivityTick++
     }
 
-    /** Flashes the info HUD. No-op on touch devices and while the controller is open. */
     fun flashHud() {
         if (!isTv || showController) return
         showHud = true
@@ -340,74 +422,115 @@ fun OmniPlayerScreen(
     }
 
     var currentResizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+
+    val drmCallbackRouter = remember { DynamicMediaDrmCallback() }
+    val sharedDrmSessionManager = remember {
+        DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID) { uuid ->
+                FrameworkMediaDrm.newInstance(uuid).apply {
+                    try {
+                        setPropertyString("securityLevel", "L3")
+                    } catch (_: Exception) {}
+                }
+            }
+            .setMultiSession(true)
+            .setSessionKeepaliveMs(60_000L)
+            .build(drmCallbackRouter)
+            .apply { prepare() }
+    }
+
+    val bandwidthMeter = remember {
+        DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(4_000_000L)
+            .build()
+    }
+
     val trackSelector = remember {
-        DefaultTrackSelector(context).apply {
+        val adaptiveFactory = AdaptiveTrackSelection.Factory(
+            2_000,
+            5_000,
+            5_000,
+            0.85f
+        )
+        DefaultTrackSelector(context, adaptiveFactory).apply {
+            val maxH = if (qualityMaxHeight <= 0) Int.MAX_VALUE else qualityMaxHeight
             setParameters(
                 buildUponParameters()
+                    .setMaxVideoSize(Int.MAX_VALUE, maxH)
+                    .setForceHighestSupportedBitrate(false)
                     .setAllowVideoNonSeamlessAdaptiveness(true)
                     .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                    .setAllowVideoMixedDecoderSupportAdaptiveness(true)
             )
         }
     }
 
     val exoPlayer = remember {
-        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .forceEnableMediaCodecAsynchronousQueueing()
+
+        val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 1000,
-                /* maxBufferMs = */ 8000,
-                /* bufferForPlaybackMs = */ 250,
-                /* bufferForPlaybackAfterRebufferMs = */ 500
+                5_000,
+                15_000,
+                800,
+                2_000
             )
+            .setBackBuffer(0, false)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        ExoPlayer.Builder(context)
+
+        ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setBandwidthMeter(bandwidthMeter)
             .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             .build()
             .apply {
+                playWhenReady = true
                 addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
                         isBuffering = false
-                        Log.e(OMNI_TAG, "ExoPlayer error: ${error.message}")
-                        LogCollector.logError("OmniPlayer: Playback error (${error.errorCodeName} - ${error.message}) for channel: ${activeChannel?.name}", error)
+                        Log.e(OMNI_TAG, "ExoPlayer error: ${error.errorCodeName} - ${error.message}")
+                        LogCollector.logError(
+                            "OmniPlayer: Playback error (${error.errorCodeName}) for ${activeChannel?.name}",
+                            error
+                        )
 
                         val catchupWebUrl = activeChannel?.headers?.get("catchup_web_url")
                         val isCatchupStream = activeChannel?.name?.contains("[Catchup]", ignoreCase = true) == true &&
-                                !catchupWebUrl.isNullOrBlank()
+                            !catchupWebUrl.isNullOrBlank()
 
                         if (isCatchupStream) {
                             catchupRetryCount++
-                            if (catchupRetryCount >= 3) {
-                                LogCollector.log("OmniPlayer: Catchup native playback failed 3 times. Redirecting to WebPlayer: $catchupWebUrl")
+                            if (catchupRetryCount >= 2) {
                                 try {
-                                    val intent = Intent(context, com.skylake.skytv.jgorunner.activities.WebPlayerActivity::class.java).apply {
+                                    val intent = Intent(
+                                        context,
+                                        com.skylake.skytv.jgorunner.activities.WebPlayerActivity::class.java
+                                    ).apply {
                                         putExtra("startup_url", catchupWebUrl)
                                         putExtra("target_channel_id", activeChannel?.id ?: "")
                                     }
                                     context.startActivity(intent)
                                     (context as? Activity)?.finish()
                                 } catch (e: Exception) {
-                                    LogCollector.logError("OmniPlayer: Failed to fallback to WebPlayerActivity: ${e.message}", e)
+                                    LogCollector.logError("OmniPlayer: WebPlayer fallback failed", e)
                                 }
                                 return
-                            } else {
-                                LogCollector.log("OmniPlayer: Catchup failed $catchupRetryCount time(s), retrying...")
-                                prepare()
-                                play()
-                                return
                             }
+                            prepare()
+                            return
                         }
 
                         if (useDrm) {
                             drmRetryCount++
                             if (drmRetryCount >= 2) {
-                                LogCollector.log("OmniPlayer: DRM failed 2 times for ${activeChannel?.name}, falling back to HLS stream")
+                                LogCollector.log("OmniPlayer: DRM failed twice for ${activeChannel?.name}, switching to HLS")
                                 useDrm = false
                             } else {
-                                LogCollector.log("OmniPlayer: DRM failed $drmRetryCount time(s), retrying...")
                                 prepare()
-                                play()
                             }
                         } else {
                             playerError = error.message ?: "Playback Error"
@@ -422,7 +545,7 @@ fun OmniPlayerScreen(
                         }
                     }
                 })
-            }.apply {
+
                 val prefAudioLang = preferenceManager.myPrefs.omniPreferredAudioLanguage
                 if (!prefAudioLang.isNullOrBlank() && !prefAudioLang.equals("Auto", ignoreCase = true)) {
                     val langCode = when (prefAudioLang.lowercase()) {
@@ -442,29 +565,31 @@ fun OmniPlayerScreen(
                         "assamese" -> "asm"
                         else -> prefAudioLang
                     }
-                    val params = trackSelectionParameters.buildUpon()
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
                         .setPreferredAudioLanguage(langCode)
                         .build()
-                    trackSelectionParameters = params
                 }
             }
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            streamCallFactory.cancelActiveStreamCalls()
+            exoPlayer.release()
+            sharedDrmSessionManager.release()
+        }
+    }
+
     LaunchedEffect(isBuffering, activeChannel) {
         if (isBuffering && playerError == null) {
-            delay(6000L)
+            delay(10_000L)
             if (isBuffering && exoPlayer.playbackState == Player.STATE_BUFFERING) {
-                LogCollector.log("OmniPlayer: Playback stall detected (>6s buffering for '${activeChannel?.name}'). Attempting auto-recovery...")
-                try {
-                    if (isMovieOrVod) {
-                        exoPlayer.seekTo(exoPlayer.currentPosition)
-                    } else {
-                        exoPlayer.seekToDefaultPosition()
-                    }
-                    exoPlayer.prepare()
-                    exoPlayer.play()
-                } catch (e: Exception) {
-                    LogCollector.logError("OmniPlayer: Stall auto-recovery failed: ${e.message}", e)
+                LogCollector.log("OmniPlayer: Stall >10s on '${activeChannel?.name}', nudging live edge")
+                runCatching {
+                    if (isMovieOrVod) exoPlayer.seekTo(exoPlayer.currentPosition)
+                    else exoPlayer.seekToDefaultPosition()
+                    if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
                 }
             }
         }
@@ -475,32 +600,40 @@ fun OmniPlayerScreen(
         activeChannel = ch
         playerError = null
         isBuffering = true
-        try {
-            val normalizedHeaders = mutableMapOf<String, String>()
-            normalizedHeaders["Accept"] = "*/*"
-            normalizedHeaders["Connection"] = "keep-alive"
 
-            ch.headers?.forEach { (k, v) ->
-                val key = when {
-                    k.equals("cookie", true) -> "Cookie"
-                    k.equals("user-agent", true) -> "User-Agent"
-                    else -> k
+        if (isTv) flashHud() else openController()
+
+        if (hasLoadedInitialChannel) {
+            delay(220L)
+        }
+        hasLoadedInitialChannel = true
+
+        streamCallFactory.cancelActiveStreamCalls()
+
+        try {
+            val normalizedHeaders = LinkedHashMap<String, String>(4).apply {
+                put("Accept", "*/*")
+                put("Connection", "keep-alive")
+                ch.headers?.forEach { (k, v) ->
+                    val key = when {
+                        k.equals("cookie", true) -> "Cookie"
+                        k.equals("user-agent", true) -> "User-Agent"
+                        else -> k
+                    }
+                    put(key, v)
                 }
-                normalizedHeaders[key] = v
             }
 
-            var resolvedLicenseUrl = ch.licenseUrl
-            var rawPlaybackUrl = if (useDrm && ch.mpdUrl != null) {
+            val isHttpsMode = preferenceManager.myPrefs.isHTTPS
+            var resolvedLicenseUrl = ch.licenseUrl?.let {
+                com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(it, isHttpsMode)
+            }
+            val rawCandidate = if (useDrm && !ch.mpdUrl.isNullOrBlank()) {
                 ch.mpdUrl!!
             } else {
                 ch.m3u8Url ?: ch.url ?: ""
             }
-
-            val isHttpsMode = preferenceManager.myPrefs.isHTTPS
-            rawPlaybackUrl = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(rawPlaybackUrl, isHttpsMode)
-            if (resolvedLicenseUrl != null) {
-                resolvedLicenseUrl = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(resolvedLicenseUrl, isHttpsMode)
-            }
+            val rawPlaybackUrl = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(rawCandidate, isHttpsMode)
 
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 preferenceManager.myPrefs.currChannelName = ch.name
@@ -515,95 +648,84 @@ fun OmniPlayerScreen(
                 applyQuality = true
             )
 
-            val isLocalChannel = playbackUrl.contains("127.0.0.1") || playbackUrl.contains("localhost")
-
-            if (useDrm && resolvedLicenseUrl.isNullOrBlank()) {
-                if (isLocalChannel) {
-                    val isMpd = playbackUrl.contains("/live/mpd/")
-                    val isLive = playbackUrl.contains("/live/")
-                    if (isMpd) {
-                        val channelId = playbackUrl.substringAfterLast("/").substringBefore("?").substringBefore(".")
-                        val base = playbackUrl.substringBefore("/live/mpd/")
-                        resolvedLicenseUrl = "$base/live/key/$channelId"
-                    } else if (isLive) {
-                        val channelId = playbackUrl.substringAfterLast("/").substringBefore("?").substringBefore(".")
-                        val base = playbackUrl.substringBefore("/live/")
-                        playbackUrl = "$base/live/mpd/$channelId"
-                        resolvedLicenseUrl = "$base/live/key/$channelId"
-                    }
-                }
-            }
-
-            val effectiveDrm = useDrm && !resolvedLicenseUrl.isNullOrBlank()
-            if (!effectiveDrm) {
-                resolvedLicenseUrl = null
+            if (useDrm && resolvedLicenseUrl.isNullOrBlank() && isPrivateOrLoopbackHost(playbackUrl)) {
                 if (playbackUrl.contains("/live/mpd/")) {
-                    playbackUrl = playbackUrl.replace("/live/mpd/", "/live/")
+                    val channelId = playbackUrl.substringAfterLast("/").substringBefore("?").substringBefore(".")
+                    val base = playbackUrl.substringBefore("/live/mpd/")
+                    resolvedLicenseUrl = "$base/live/key/$channelId"
                 }
             }
 
-            val isDrm = effectiveDrm
-            val isDash = isDrm || playbackUrl.contains("/live/mpd/") || playbackUrl.contains(".mpd", ignoreCase = true)
-            LogCollector.log("OmniPlayer: Preparing '${ch.name}' (DRM: $isDrm, DASH: $isDash, URL: $playbackUrl, License: $resolvedLicenseUrl)")
+            val streamType = if (
+                useDrm && (!resolvedLicenseUrl.isNullOrBlank() ||
+                    playbackUrl.contains("/live/mpd/") ||
+                    playbackUrl.contains(".mpd", ignoreCase = true))
+            ) {
+                OmniStreamType.DASH_WIDEVINE
+            } else {
+                OmniStreamType.HLS_PLAIN
+            }
 
-            val builder = MediaItem.Builder()
+            if (streamType == OmniStreamType.HLS_PLAIN && playbackUrl.contains("/live/mpd/")) {
+                val base = playbackUrl.substringBefore("/live/mpd/")
+                val tail = playbackUrl.substringAfter("/live/mpd/")
+                val id = tail.substringBefore("?").substringBefore(".")
+                val query = tail.substringAfter("?", "")
+                playbackUrl = if (query.isNotEmpty()) "$base/live/$id.m3u8?$query" else "$base/live/$id.m3u8"
+            }
+
+            val mediaItemBuilder = MediaItem.Builder()
                 .setUri(playbackUrl.toUri())
-                .setMediaId(ch.id ?: "")
+                .setMediaId(ch.id ?: playbackUrl)
+                .setMimeType(
+                    if (streamType == OmniStreamType.DASH_WIDEVINE) MimeTypes.APPLICATION_MPD
+                    else MimeTypes.APPLICATION_M3U8
+                )
 
-            if (isDrm) {
-                builder.setDrmConfiguration(
-                    MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
-                        .setLicenseUri(resolvedLicenseUrl)
-                        .setLicenseRequestHeaders(normalizedHeaders)
-                        .setMultiSession(true)
+            if (!isMovieOrVod) {
+                mediaItemBuilder.setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setMinPlaybackSpeed(0.97f)
+                        .setMaxPlaybackSpeed(1.03f)
                         .build()
                 )
             }
 
-            if (isDash) {
-                builder.setMimeType(MimeTypes.APPLICATION_MPD)
-            } else {
-                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            }
-            val mediaItem = builder.build()
+            val mediaItem = mediaItemBuilder.build()
 
-            val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
-            dataSourceFactory.setDefaultRequestProperties(normalizedHeaders)
-            val defaultDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, dataSourceFactory)
+            val httpFactory = OkHttpDataSource.Factory(streamCallFactory)
+                .setDefaultRequestProperties(normalizedHeaders)
 
-            var drmSessionManager: DefaultDrmSessionManager? = null
-            if (isDrm) {
-                val drmCallback = OmniMediaDrmCallback(resolvedLicenseUrl!!, normalizedHeaders, okHttpClient)
-                drmSessionManager = DefaultDrmSessionManager.Builder()
-                    .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID) { uuid ->
-                        FrameworkMediaDrm.newInstance(uuid).apply {
-                            try {
-                                setPropertyString("securityLevel", "L3")
-                            } catch (_: Exception) {}
-                        }
+            val fastErrorPolicy = DefaultLoadErrorHandlingPolicy(2)
+
+            val mediaSource = when (streamType) {
+                OmniStreamType.DASH_WIDEVINE -> {
+                    if (!resolvedLicenseUrl.isNullOrBlank()) {
+                        drmCallbackRouter.delegate = OmniMediaDrmCallback(
+                            resolvedLicenseUrl!!,
+                            normalizedHeaders,
+                            okHttpClient
+                        )
                     }
-                    .setMultiSession(true)
-                    .build(drmCallback)
-            }
-
-            val mediaSource: androidx.media3.exoplayer.source.MediaSource = if (isDash) {
-                val dashSourceFactory = androidx.media3.exoplayer.dash.DashMediaSource.Factory(defaultDataSourceFactory)
-                if (drmSessionManager != null) {
-                    dashSourceFactory.setDrmSessionManagerProvider { drmSessionManager }
+                    DashMediaSource.Factory(httpFactory)
+                        .setDrmSessionManagerProvider { sharedDrmSessionManager }
+                        .setLoadErrorHandlingPolicy(fastErrorPolicy)
+                        .createMediaSource(mediaItem)
                 }
-                dashSourceFactory.createMediaSource(mediaItem)
-            } else {
-                androidx.media3.exoplayer.hls.HlsMediaSource.Factory(defaultDataSourceFactory)
-                    .setAllowChunklessPreparation(true)
-                    .createMediaSource(mediaItem)
+
+                OmniStreamType.HLS_PLAIN -> {
+                    HlsMediaSource.Factory(httpFactory)
+                        .setAllowChunklessPreparation(true)
+                        .setLoadErrorHandlingPolicy(fastErrorPolicy)
+                        .createMediaSource(mediaItem)
+                }
             }
 
-            exoPlayer.stop()
-            exoPlayer.setMediaSource(mediaSource)
-            exoPlayer.prepare()
+            exoPlayer.setMediaSource(mediaSource, true)
+            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                exoPlayer.prepare()
+            }
             exoPlayer.playWhenReady = true
-
-            if (isTv) flashHud() else openController()
         } catch (e: Exception) {
             isBuffering = false
             Log.e(OMNI_TAG, "Failed to prepare playback", e)
@@ -618,15 +740,12 @@ fun OmniPlayerScreen(
         } catch (_: Exception) {}
     }
 
-    LaunchedEffect(preferenceManager.myPrefs.omniQualityMaxHeight) {
-        val maxHeight = preferenceManager.myPrefs.omniQualityMaxHeight
-        val resolvedHeight = if (maxHeight <= 0) Int.MAX_VALUE else maxHeight
+    LaunchedEffect(qualityMaxHeight) {
+        val resolvedHeight = if (qualityMaxHeight <= 0) Int.MAX_VALUE else qualityMaxHeight
         trackSelector.setParameters(
             trackSelector.buildUponParameters()
-                .setForceHighestSupportedBitrate(true)
-//            trackSelector.buildUponParameters()
-//                .setMaxVideoSize(Int.MAX_VALUE, resolvedHeight)
-//                .setForceHighestSupportedBitrate(true)
+                .setMaxVideoSize(Int.MAX_VALUE, resolvedHeight)
+                .setForceHighestSupportedBitrate(false)
         )
     }
 
@@ -728,11 +847,6 @@ fun OmniPlayerScreen(
         )
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            exoPlayer.release()
-        }
-    }
 
     DisposableEffect(activeList, currentIndex, exoPlayer) {
         com.skylake.skytv.jgorunner.services.player.PlayerCommandBus.setHandlers(
@@ -857,30 +971,6 @@ fun OmniPlayerScreen(
                                 }
                             }
                             Key.DirectionDown, Key.ChannelDown -> {
-                                if (panelOpen) return@onPreviewKeyEvent false
-                                if (showController && hasSeekBar) {
-                                    markControllerActivity()
-                                    return@onPreviewKeyEvent false
-                                }
-                                if (activeList.isNotEmpty()) {
-                                    currentIndex = (currentIndex - 1 + activeList.size) % activeList.size
-                                    if (showController) markControllerActivity() else flashHud()
-                                    return@onPreviewKeyEvent true
-                                }
-                            }
-                            Key.DirectionUp -> {
-                                if (panelOpen) return@onPreviewKeyEvent false
-                                if (showController && hasSeekBar) {
-                                    markControllerActivity()
-                                    return@onPreviewKeyEvent false
-                                }
-                                if (activeList.isNotEmpty()) {
-                                    currentIndex = (currentIndex + 1) % activeList.size
-                                    if (showController) markControllerActivity() else flashHud()
-                                    return@onPreviewKeyEvent true
-                                }
-                            }
-                            Key.DirectionDown -> {
                                 if (panelOpen) return@onPreviewKeyEvent false
                                 if (showController && hasSeekBar) {
                                     markControllerActivity()
@@ -1232,6 +1322,7 @@ fun OmniPlayerScreen(
                     onClose = { showSettingsPanel = false },
                     currentSpeed = currentPlaybackSpeed,
                     onSpeedSelected = { currentPlaybackSpeed = it },
+                    onQualitySelected = { qualityMaxHeight = it },
                     audioLabels = audioLabels,
                     currentAudio = resolvedAudioLabel,
                     onAudioSelected = { label ->
@@ -1365,8 +1456,18 @@ fun OmniPlayerOverlay(
                 .fillMaxWidth()
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val context = LocalContext.current
+                val logoReq = remember(channel?.logo) {
+                    ImageRequest.Builder(context)
+                        .data(channel?.logo)
+                        .size(128, 128)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = channel?.logo,
+                    model = logoReq,
                     contentDescription = null,
                     modifier = Modifier
                         .size(66.dp)
@@ -1376,18 +1477,25 @@ fun OmniPlayerOverlay(
                     contentScale = ContentScale.Fit
                 )
                 Spacer(modifier = Modifier.width(16.dp))
-                Column {
+                Column(
+                    modifier = Modifier.heightIn(min = 52.dp),
+                    verticalArrangement = Arrangement.Center
+                ) {
                     Text(
                         text = "${currentIndex + 1}. ${channel?.name ?: "Unknown"}",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 24.sp
+                        fontSize = 24.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (!channel?.group.isNullOrBlank()) {
                         Text(
-                            text = channel?.group ?: "",
+                            text = channel.group,
                             color = Color.Cyan.copy(alpha = 0.7f),
-                            fontSize = 16.sp
+                            fontSize = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1395,126 +1503,165 @@ fun OmniPlayerOverlay(
             Spacer(modifier = Modifier.height(12.dp))
 
             val seekable = try { exoPlayer.isCurrentMediaItemSeekable } catch (_: Exception) { false }
-            if (seekable && duration > 0) {
-                var isDragging by remember { mutableStateOf(false) }
-                var isFocused by remember { mutableStateOf(false) }
-                var dragFraction by remember { mutableFloatStateOf(0f) }
-                val totalDuration = if (duration > 0) duration else 1L
-                val fraction = if (isDragging) dragFraction else (currentPosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (seekable && duration > 0) {
+                    var isDragging by remember { mutableStateOf(false) }
+                    var isFocused by remember { mutableStateOf(false) }
+                    var dragFraction by remember { mutableFloatStateOf(0f) }
+                    val totalDuration = if (duration > 0) duration else 1L
+                    val fraction = if (isDragging) dragFraction else (currentPosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
 
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(text = formatTime(currentPosition), color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(20.dp)
-                            .focusRequester(seekBarFocusRequester)
-                            .focusable()
-                            .onFocusChanged {
-                                isFocused = it.isFocused && isTv
-                                if (it.isFocused) {
-                                    onUserInteraction()
-                                    isDragging = true
-                                    dragFraction = (currentPosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
-                                } else {
-                                    isDragging = false
-                                }
-                            }
-                            .onPreviewKeyEvent { keyEvent ->
-                                if (keyEvent.type == KeyEventType.KeyDown) {
-                                    when (keyEvent.key) {
-                                        Key.DirectionLeft -> {
-                                            onUserInteraction()
-                                            val newPos = maxOf(0L, exoPlayer.currentPosition - 10000L)
-                                            exoPlayer.seekTo(newPos)
-                                            currentPosition = newPos
-                                            dragFraction = (newPos.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
-                                            return@onPreviewKeyEvent true
-                                        }
-                                        Key.DirectionRight -> {
-                                            onUserInteraction()
-                                            val newPos = minOf(totalDuration, exoPlayer.currentPosition + 10000L)
-                                            exoPlayer.seekTo(newPos)
-                                            currentPosition = newPos
-                                            dragFraction = (newPos.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
-                                            return@onPreviewKeyEvent true
-                                        }
-                                    }
-                                }
-                                false
-                            }
-                            .canvasPointerInput(Unit) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = { offset ->
-                                        isDragging = true
-                                        dragFraction = (offset.x / size.width).coerceIn(0f, 1f)
-                                    },
-                                    onDragEnd = {
-                                        isDragging = false
-                                        exoPlayer.seekTo((dragFraction * totalDuration).toLong())
-                                    },
-                                    onDragCancel = { isDragging = false },
-                                    onHorizontalDrag = { _, delta ->
-                                        dragFraction = (dragFraction + delta / size.width).coerceIn(0f, 1f)
-                                    }
-                                )
-                            }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val trackY = size.height / 2f
-                            val trackStart = 0f
-                            val trackEnd = size.width
-                            val thumbX = fraction * trackEnd
-                            val thumbRadius = if (isDragging) 7.dp.toPx() else 5.dp.toPx()
+                        Text(text = formatTime(currentPosition), color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(20.dp)
+                                .focusRequester(seekBarFocusRequester)
+                                .focusable()
+                                .onFocusChanged {
+                                    isFocused = it.isFocused && isTv
+                                    if (it.isFocused) {
+                                        onUserInteraction()
+                                        isDragging = true
+                                        dragFraction = (currentPosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        isDragging = false
+                                    }
+                                }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type == KeyEventType.KeyDown) {
+                                        when (keyEvent.key) {
+                                            Key.DirectionLeft -> {
+                                                onUserInteraction()
+                                                val newPos = maxOf(0L, exoPlayer.currentPosition - 10000L)
+                                                exoPlayer.seekTo(newPos)
+                                                currentPosition = newPos
+                                                dragFraction = (newPos.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            Key.DirectionRight -> {
+                                                onUserInteraction()
+                                                val newPos = minOf(totalDuration, exoPlayer.currentPosition + 10000L)
+                                                exoPlayer.seekTo(newPos)
+                                                currentPosition = newPos
+                                                dragFraction = (newPos.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+                                                return@onPreviewKeyEvent true
+                                            }
+                                        }
+                                    }
+                                    false
+                                }
+                                .canvasPointerInput(Unit) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { offset ->
+                                            isDragging = true
+                                            dragFraction = (offset.x / size.width).coerceIn(0f, 1f)
+                                        },
+                                        onDragEnd = {
+                                            isDragging = false
+                                            exoPlayer.seekTo((dragFraction * totalDuration).toLong())
+                                        },
+                                        onDragCancel = { isDragging = false },
+                                        onHorizontalDrag = { _, delta ->
+                                            dragFraction = (dragFraction + delta / size.width).coerceIn(0f, 1f)
+                                        }
+                                    )
+                                }
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val trackY = size.height / 2f
+                                val trackStart = 0f
+                                val trackEnd = size.width
+                                val thumbX = fraction * trackEnd
+                                val thumbRadius = if (isDragging) 7.dp.toPx() else 5.dp.toPx()
 
-                            if (isFocused) {
-                                drawRoundRect(
-                                    color = Color(0xFF00E5FF).copy(alpha = 0.08f),
-                                    size = androidx.compose.ui.geometry.Size(size.width, size.height),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
+                                if (isFocused) {
+                                    drawRoundRect(
+                                        color = Color(0xFF00E5FF).copy(alpha = 0.08f),
+                                        size = androidx.compose.ui.geometry.Size(size.width, size.height),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
+                                    )
+                                }
+
+                                drawLine(
+                                    color = if (isFocused) Color(0xFF5A5A5A) else Color(0xFF3A3A3A),
+                                    start = androidx.compose.ui.geometry.Offset(trackStart, trackY),
+                                    end = androidx.compose.ui.geometry.Offset(trackEnd, trackY),
+                                    strokeWidth = if (isFocused) 4.5.dp.toPx() else 2.5.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+
+                                drawLine(
+                                    color = Color(0xFF00E5FF),
+                                    start = androidx.compose.ui.geometry.Offset(trackStart, trackY),
+                                    end = androidx.compose.ui.geometry.Offset(thumbX, trackY),
+                                    strokeWidth = if (isFocused) 4.5.dp.toPx() else 2.5.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+
+                                drawCircle(
+                                    color = Color(0xFF00E5FF),
+                                    radius = thumbRadius,
+                                    center = androidx.compose.ui.geometry.Offset(thumbX, trackY)
+                                )
+
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.5f),
+                                    radius = thumbRadius * 0.5f,
+                                    center = androidx.compose.ui.geometry.Offset(thumbX, trackY)
                                 )
                             }
-
-                            drawLine(
-                                color = if (isFocused) Color(0xFF5A5A5A) else Color(0xFF3A3A3A),
-                                start = androidx.compose.ui.geometry.Offset(trackStart, trackY),
-                                end = androidx.compose.ui.geometry.Offset(trackEnd, trackY),
-                                strokeWidth = if (isFocused) 4.5.dp.toPx() else 2.5.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-
-                            drawLine(
-                                color = Color(0xFF00E5FF),
-                                start = androidx.compose.ui.geometry.Offset(trackStart, trackY),
-                                end = androidx.compose.ui.geometry.Offset(thumbX, trackY),
-                                strokeWidth = if (isFocused) 4.5.dp.toPx() else 2.5.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-
-                            drawCircle(
-                                color = Color(0xFF00E5FF),
-                                radius = thumbRadius,
-                                center = androidx.compose.ui.geometry.Offset(thumbX, trackY)
-                            )
-
-                            drawCircle(
-                                color = Color.White.copy(alpha = 0.5f),
-                                radius = thumbRadius * 0.5f,
-                                center = androidx.compose.ui.geometry.Offset(thumbX, trackY)
-                            )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = formatTime(totalDuration), color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = formatTime(totalDuration), color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (currentPosition > 0) formatTime(currentPosition) else "00:00",
+                            color = Color.White.copy(alpha = 0.35f),
+                            fontSize = 11.sp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(20.dp)
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val trackY = size.height / 2f
+                                drawLine(
+                                    color = Color(0xFF3A3A3A).copy(alpha = 0.5f),
+                                    start = androidx.compose.ui.geometry.Offset(0f, trackY),
+                                    end = androidx.compose.ui.geometry.Offset(size.width, trackY),
+                                    strokeWidth = 2.5.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "00:00",
+                            color = Color.White.copy(alpha = 0.35f),
+                            fontSize = 11.sp
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-            } else {
-                Spacer(modifier = Modifier.height(32.dp))
             }
+            Spacer(modifier = Modifier.height(12.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OverlayButton(
@@ -1619,8 +1766,18 @@ fun OmniPlayerHud(channel: OmniChannel?, currentIndex: Int) {
 
         Column(modifier = Modifier.align(Alignment.BottomStart)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val context = LocalContext.current
+                val logoReq = remember(channel?.logo) {
+                    ImageRequest.Builder(context)
+                        .data(channel?.logo)
+                        .size(128, 128)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = channel?.logo,
+                    model = logoReq,
                     contentDescription = null,
                     modifier = Modifier
                         .size(66.dp)
@@ -1923,6 +2080,7 @@ fun OmniSettingsPanel(
     onClose: () -> Unit,
     currentSpeed: Float = 1.0f,
     onSpeedSelected: (Float) -> Unit = {},
+    onQualitySelected: (Int) -> Unit = {},
     audioLabels: List<String> = emptyList(),
     currentAudio: String = "Default",
     onAudioSelected: (String) -> Unit = {},
@@ -2110,8 +2268,10 @@ fun OmniSettingsPanel(
                 val label = selectedLabels.firstOrNull() ?: "Auto"
                 val index = qualityLabels.indexOf(label).let { if (it < 0) 0 else it }
                 currentQ = label
-                preferenceManager.myPrefs.omniQualityMaxHeight = qualityOptions[index].second
+                val newHeight = qualityOptions[index].second
+                preferenceManager.myPrefs.omniQualityMaxHeight = newHeight
                 preferenceManager.savePreferences()
+                onQualitySelected(newHeight)
                 showQualityDialog = false
                 onClose()
             }

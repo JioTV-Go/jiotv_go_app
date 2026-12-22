@@ -276,11 +276,24 @@ class OmniRepository(private val context: Context) {
                     "$base/live/key/$extractedId"
                 } else null
 
+                val cleanLogo = logo?.trim().orEmpty()
                 val resolvedLogo = when {
-                    logo.isNullOrBlank() -> ""
-                    logo.startsWith("http", ignoreCase = true) -> ensureCorrectScheme(logo, isHttps)
-                    isLocalJio -> "$base/jtvimage/$logo"
-                    else -> logo
+                    cleanLogo.isBlank() -> ""
+                    cleanLogo.startsWith("http://", ignoreCase = true) || cleanLogo.startsWith("https://", ignoreCase = true) -> {
+                        ensureCorrectScheme(cleanLogo, isHttps)
+                    }
+                    cleanLogo.startsWith("/jtvimage/", ignoreCase = true) -> {
+                        "$localBaseUrl$cleanLogo"
+                    }
+                    cleanLogo.startsWith("jtvimage/", ignoreCase = true) -> {
+                        "$localBaseUrl/$cleanLogo"
+                    }
+                    cleanLogo.startsWith("/") -> {
+                        "$localBaseUrl$cleanLogo"
+                    }
+                    else -> {
+                        "$localBaseUrl/jtvimage/$cleanLogo"
+                    }
                 }
 
                 if (language.isNullOrBlank()) {

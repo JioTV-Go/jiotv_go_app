@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,10 +34,14 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.launch
 import com.skylake.skytv.jgorunner.activities.MainActivity
 import com.skylake.skytv.jgorunner.data.SkySharedPref
 import com.skylake.skytv.jgorunner.ui.screens.OmniServer
@@ -51,6 +57,7 @@ fun OmniPlayerSettingsDialog(
     prefManager: SkySharedPref,
     availableServers: List<OmniServer>,
     currentServer: OmniServer,
+    availableCategories: List<String> = emptyList(),
     onServerSelected: (OmniServer) -> Unit,
     onDismiss: () -> Unit,
     onSettingsChanged: () -> Unit,
@@ -68,6 +75,7 @@ fun OmniPlayerSettingsDialog(
     var currentAutoOpenServer by remember { mutableStateOf(prefManager.myPrefs.omniAutoOpenServer ?: "Jio") }
     var currentGridColumnCount by remember { mutableIntStateOf(prefManager.myPrefs.omniGridColumnCount) }
     var currentGridRowCount by remember { mutableIntStateOf(prefManager.myPrefs.omniHorizontalGridRowCount) }
+    var currentCategoryOrderJson by remember { mutableStateOf(prefManager.myPrefs.omniHorizontalCategoryOrder) }
     var horizontalGridEnabled by remember { mutableStateOf(prefManager.myPrefs.omniUseHorizontalGrid) }
     var autoFirstChecked by remember { mutableStateOf(prefManager.myPrefs.omniAutoplayFirstChannel) }
     var autoLastChecked by remember { mutableStateOf(prefManager.myPrefs.omniAutoplayLastChannel) }
@@ -77,6 +85,7 @@ fun OmniPlayerSettingsDialog(
     var showAudioLangPicker by remember { mutableStateOf(false) }
     var showGridColumnPicker by remember { mutableStateOf(false) }
     var showGridRowPicker by remember { mutableStateOf(false) }
+    var showRearrangeCategoriesDialog by remember { mutableStateOf(false) }
     var showAutoOpenServerPicker by remember { mutableStateOf(false) }
 
     val qualityOptions = remember {
@@ -486,6 +495,15 @@ fun OmniPlayerSettingsDialog(
                                             onClick = { showGridRowPicker = true }
                                         )
                                     }
+                                    item {
+                                        val hasCustomOrder = !currentCategoryOrderJson.isNullOrBlank() && currentCategoryOrderJson != "[]"
+                                        PlayerSettingsRowItem(
+                                            title = "Rearrange Categories",
+                                            subtitle = if (hasCustomOrder) "Custom category order applied" else "Default order (tap to reorder)",
+                                            icon = Icons.Default.SwapVert,
+                                            onClick = { showRearrangeCategoriesDialog = true }
+                                        )
+                                    }
                                 } else {
                                     item {
                                         val colLabel = if (currentGridColumnCount <= 0) "Auto" else "$currentGridColumnCount Columns"
@@ -620,29 +638,6 @@ fun OmniPlayerSettingsDialog(
                 }
             }
         }
-    }
-
-    // Sub-dialog: Video Quality Picker
-    if (showQualityPicker) {
-        val currentH = currentQualityMaxHeight
-        val currentLabel = qualityOptions.firstOrNull { it.second == currentH }?.first ?: "Auto"
-
-        OmniFilterDialog(
-            title = "Default Video Quality Limit",
-            options = qualityOptions.map { it.first },
-            selectedOptions = setOf(currentLabel),
-            singleSelect = true,
-            onDismiss = { showQualityPicker = false },
-            onConfirm = { selection ->
-                val chosenLabel = selection.firstOrNull() ?: "Auto"
-                val chosenHeight = qualityOptions.firstOrNull { it.first == chosenLabel }?.second ?: 0
-                prefManager.myPrefs.omniQualityMaxHeight = chosenHeight
-                currentQualityMaxHeight = chosenHeight
-                prefManager.savePreferences()
-                onSettingsChanged()
-                showQualityPicker = false
-            }
-        )
     }
 
     // Sub-dialog: Video Quality Picker
@@ -840,6 +835,43 @@ fun OmniPlayerSettingsDialog(
         )
     }
 
+    // Sub-dialog: Rearrange Categories (Horizontal Grid Only)
+    if (showRearrangeCategoriesDialog) {
+        val gson = remember { Gson() }
+        val savedOrder = remember(currentCategoryOrderJson) {
+            if (currentCategoryOrderJson.isNullOrBlank()) {
+                emptyList()
+            } else {
+                runCatching {
+                    val type = object : TypeToken<List<String>>() {}.type
+                    gson.fromJson<List<String>>(currentCategoryOrderJson, type) ?: emptyList()
+                }.getOrDefault(emptyList())
+            }
+        }
+
+        RearrangeCategoriesDialog(
+            availableCategories = availableCategories,
+            savedOrder = savedOrder,
+            isPortrait = isPortrait,
+            onDismiss = { showRearrangeCategoriesDialog = false },
+            onReset = {
+                prefManager.myPrefs.omniHorizontalCategoryOrder = null
+                currentCategoryOrderJson = null
+                prefManager.savePreferences()
+                onSettingsChanged()
+                showRearrangeCategoriesDialog = false
+            },
+            onSave = { newOrder ->
+                val json = gson.toJson(newOrder)
+                prefManager.myPrefs.omniHorizontalCategoryOrder = json
+                currentCategoryOrderJson = json
+                prefManager.savePreferences()
+                onSettingsChanged()
+                showRearrangeCategoriesDialog = false
+            }
+        )
+    }
+
     // Sub-dialog: Auto-Open Server Picker
     if (showAutoOpenServerPicker) {
         val serverNames = remember(availableServers) { listOf("None") + availableServers.map { it.name } }
@@ -978,5 +1010,281 @@ private fun PlayerSettingsToggleItem(
                 uncheckedTrackColor = Color.Gray.copy(alpha = 0.5f)
             )
         )
+    }
+}
+
+@Composable
+private fun RearrangeCategoriesDialog(
+    availableCategories: List<String>,
+    savedOrder: List<String>,
+    isPortrait: Boolean,
+    onDismiss: () -> Unit,
+    onReset: () -> Unit,
+    onSave: (List<String>) -> Unit
+) {
+    val initialOrderedList = remember(availableCategories, savedOrder) {
+        val availableByLower = availableCategories.associateBy { it.lowercase() }
+        val result = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+
+        for (saved in savedOrder) {
+            val canonical = availableByLower[saved.lowercase()]
+            if (canonical != null && seen.add(canonical.lowercase())) {
+                result.add(canonical)
+            }
+        }
+        for (cat in availableCategories) {
+            if (seen.add(cat.lowercase())) {
+                result.add(cat)
+            }
+        }
+        result
+    }
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    var orderedList by remember(initialOrderedList) { mutableStateOf(initialOrderedList) }
+
+    fun moveItem(fromIndex: Int, toIndex: Int) {
+        if (toIndex !in orderedList.indices) return
+        val updated = orderedList.toMutableList()
+        val item = updated.removeAt(fromIndex)
+        updated.add(toIndex, item)
+        orderedList = updated
+        coroutineScope.launch {
+            listState.animateScrollToItem(toIndex)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color.Transparent,
+            modifier = Modifier
+                .fillMaxWidth(if (isPortrait) 0.92f else 0.72f)
+                .wrapContentHeight()
+                .padding(16.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF1B1D22), Color(0xFF101216))
+                        )
+                    )
+                    .border(1.dp, Color.Cyan.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                    .padding(16.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.SwapVert,
+                            contentDescription = null,
+                            tint = Color.Cyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Rearrange Categories",
+                                color = Color.Cyan,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            Text(
+                                text = "Applies only to Horizontal Category Grid",
+                                color = Color.White.copy(alpha = 0.6f),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = Color.Cyan.copy(alpha = 0.2f),
+                        thickness = 1.dp
+                    )
+
+                    if (orderedList.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No categories available yet.",
+                                color = Color.White.copy(alpha = 0.6f),
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = if (isPortrait) 380.dp else 280.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemsIndexed(
+                                items = orderedList,
+                                key = { _, cat -> cat }
+                            ) { index, category ->
+                                val canMoveUp = index > 0
+                                val canMoveDown = index < orderedList.lastIndex
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White.copy(alpha = 0.05f))
+                                        .border(
+                                            1.dp,
+                                            Color.White.copy(alpha = 0.08f),
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = Color.Cyan.copy(alpha = 0.16f),
+                                        shape = CircleShape
+                                    ) {
+                                        Text(
+                                            text = "${index + 1}",
+                                            color = Color.Cyan,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier
+                                                .widthIn(min = 24.dp)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Text(
+                                        text = category,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    var upFocused by remember { mutableStateOf(false) }
+                                    IconButton(
+                                        onClick = { moveItem(index, index - 1) },
+                                        enabled = canMoveUp,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .alpha(if (canMoveUp) 1f else 0.3f)
+                                            .onFocusChanged { state ->
+                                                upFocused = state.isFocused
+                                                if (state.isFocused) {
+                                                    coroutineScope.launch {
+                                                        listState.animateScrollToItem(index)
+                                                    }
+                                                }
+                                            }
+                                            .background(
+                                                if (upFocused && canMoveUp) Color.Cyan.copy(alpha = 0.25f) else Color.Transparent,
+                                                CircleShape
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (upFocused && canMoveUp) Color.Cyan else Color.Transparent,
+                                                CircleShape
+                                            )
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowUp,
+                                            contentDescription = "Move Up",
+                                            tint = if (upFocused && canMoveUp) Color.Cyan else Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+
+                                    var downFocused by remember { mutableStateOf(false) }
+                                    IconButton(
+                                        onClick = { moveItem(index, index + 1) },
+                                        enabled = canMoveDown,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .alpha(if (canMoveDown) 1f else 0.3f)
+                                            .onFocusChanged { state ->
+                                                downFocused = state.isFocused
+                                                if (state.isFocused) {
+                                                    coroutineScope.launch {
+                                                        listState.animateScrollToItem(index)
+                                                    }
+                                                }
+                                            }
+                                            .background(
+                                                if (downFocused && canMoveDown) Color.Cyan.copy(alpha = 0.25f) else Color.Transparent,
+                                                CircleShape
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (downFocused && canMoveDown) Color.Cyan else Color.Transparent,
+                                                CircleShape
+                                            )
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "Move Down",
+                                            tint = if (downFocused && canMoveDown) Color.Cyan else Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = Color.Cyan.copy(alpha = 0.2f),
+                        thickness = 1.dp
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PlayerDialogActionBtn(
+                            text = "Reset",
+                            baseColor = Color(0xFFFF5252),
+                            onClick = onReset
+                        )
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        PlayerDialogActionBtn(
+                            text = "Cancel",
+                            baseColor = Color.Cyan,
+                            isFilled = false,
+                            onClick = onDismiss
+                        )
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        PlayerDialogActionBtn(
+                            text = "Apply",
+                            baseColor = Color.Cyan,
+                            isFilled = true,
+                            onClick = { if (orderedList.isNotEmpty()) onSave(orderedList) }
+                        )
+                    }
+                }
+            }
+        }
     }
 }

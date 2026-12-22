@@ -69,7 +69,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import androidx.compose.foundation.Image
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.google.gson.Gson
@@ -298,6 +301,26 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     var gridColumnCount by remember(settingsUpdateTrigger) { mutableIntStateOf(prefManager.myPrefs.omniGridColumnCount ?: 0) }
     var useHorizontalGrid by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniUseHorizontalGrid) }
     var horizontalGridRowCount by remember(settingsUpdateTrigger) { mutableIntStateOf(prefManager.myPrefs.omniHorizontalGridRowCount) }
+    val horizontalCategoryOrder = remember(settingsUpdateTrigger) {
+        val json = prefManager.myPrefs.omniHorizontalCategoryOrder
+        if (json.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                val type = object : TypeToken<List<String>>() {}.type
+                gson.fromJson<List<String>>(json, type) ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+    }
+    val allAvailableCategories = remember(channels, filteredChannels) {
+        (channels + filteredChannels)
+            .map { it.group?.takeIf { g -> g.isNotBlank() } ?: "Other" }
+            .distinct()
+            .sortedWith(
+                compareBy<String> { if (it.equals("Favorites", ignoreCase = true)) 0 else 1 }
+                    .thenBy { it }
+            )
+    }
     var showGridColumnDialog by remember { mutableStateOf(false) }
 
     val sidebarCategoryFocusRequester = remember { FocusRequester() }
@@ -350,7 +373,6 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     }
 
     val searchFocusRequester = remember { FocusRequester() }
-    val firstChannelFocusRequester = remember { FocusRequester() }
 
     val langFilteredChannels = remember(channels, selectedLanguages, freeOnly, favoritesOnly, favoriteNames) {
         if (selectedLanguages.isEmpty() && !freeOnly && !favoritesOnly) {
@@ -467,7 +489,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     LaunchedEffect(filteredChannels, isSidebarVisible, isSearchVisible) {
         if (filteredChannels.isNotEmpty() && !isSidebarVisible && !isSearchVisible) {
             delay(300)
-            try { firstChannelFocusRequester.requestFocus() } catch (_: Exception) {}
+            runCatching { restoreChannelFocusRequester.requestFocus() }
         }
     }
 
@@ -634,15 +656,29 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     map
                 }
 
-                val sidebarCategories = remember(langFilteredChannels, selectedCategories, categoryCountsMap) {
+                val sidebarCategories = remember(langFilteredChannels, selectedCategories, categoryCountsMap, useHorizontalGrid, horizontalCategoryOrder) {
                     val allCats = langFilteredChannels.mapNotNull { it.group }.distinct().sorted()
                     val nonZeroCats = allCats.filter { cat -> (categoryCountsMap[cat] ?: 0) > 0 }
-                    if (selectedCategories.isEmpty()) {
+                    val filteredCats = if (selectedCategories.isEmpty()) {
                         nonZeroCats
                     } else {
                         nonZeroCats.filter { cat ->
                             selectedCategories.any { sel -> sel.equals(cat, ignoreCase = true) }
                         }
+                    }
+                    if (useHorizontalGrid && horizontalCategoryOrder.isNotEmpty()) {
+                        val orderIndexMap = horizontalCategoryOrder
+                            .withIndex()
+                            .associate { (idx, name) -> name.trim().lowercase() to idx }
+                        filteredCats.sortedWith(
+                            compareBy<String> { cat ->
+                                orderIndexMap[cat.trim().lowercase()] ?: Int.MAX_VALUE
+                            }.thenBy { cat ->
+                                if (cat.equals("Favorites", ignoreCase = true)) 0 else 1
+                            }.thenBy { it }
+                        )
+                    } else {
+                        filteredCats
                     }
                 }
 
@@ -1041,121 +1077,133 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     }
                 }
                 useHorizontalGrid -> {
-                    val categoryGroupedChannels = remember(filteredChannels) {
-                        val map = LinkedHashMap<String, MutableList<OmniChannel>>()
-                        for (channel in filteredChannels) {
-                            val cat = channel.group?.takeIf { it.isNotBlank() } ?: "Other"
-                            map.getOrPut(cat) { mutableListOf() }.add(channel)
+                    key(settingsUpdateTrigger, horizontalCategoryOrder) {
+                        val categoryGroupedChannels = remember(filteredChannels, horizontalCategoryOrder, settingsUpdateTrigger) {
+                            val map = LinkedHashMap<String, MutableList<OmniChannel>>()
+                            for (channel in filteredChannels) {
+                                val cat = channel.group?.takeIf { it.isNotBlank() } ?: "Other"
+                                map.getOrPut(cat) { mutableListOf() }.add(channel)
+                            }
+                            val orderIndexMap = horizontalCategoryOrder
+                                .withIndex()
+                                .associate { (idx, name) -> name.trim().lowercase() to idx }
+
+                            map.entries.sortedWith(
+                                compareBy<Map.Entry<String, MutableList<OmniChannel>>> { entry ->
+                                    orderIndexMap[entry.key.trim().lowercase()] ?: Int.MAX_VALUE
+                                }.thenBy { entry ->
+                                    if (entry.key.equals("Favorites", ignoreCase = true)) 0 else 1
+                                }.thenBy { it.key }
+                            ).associate { it.key to it.value }
                         }
-                        map.entries.sortedWith(
-                            compareBy<Map.Entry<String, MutableList<OmniChannel>>> {
-                                if (it.key.equals("Favorites", ignoreCase = true)) 0 else 1
-                            }.thenBy { it.key }
-                        ).associate { it.key to it.value }
-                    }
 
-                    val horizontalCategoryListState = rememberLazyListState()
+                        val orderedHorizontalChannels = remember(categoryGroupedChannels) {
+                            categoryGroupedChannels.values.flatten()
+                        }
 
-                    LazyColumn(
-                        state = horizontalCategoryListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 16.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(categoryGroupedChannels.keys.toList(), key = { it }) { categoryName ->
-                            val catChannels = categoryGroupedChannels[categoryName] ?: emptyList()
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = getCategoryIcon(categoryName),
-                                        contentDescription = categoryName,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = categoryName,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                                        shape = RoundedCornerShape(10.dp)
+                        val horizontalCategoryListState = rememberLazyListState()
+
+                        LazyColumn(
+                            state = horizontalCategoryListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 16.dp, top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(categoryGroupedChannels.keys.toList(), key = { it }) { categoryName ->
+                                val catChannels = categoryGroupedChannels[categoryName] ?: emptyList()
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
                                     ) {
+                                        Icon(
+                                            imageVector = getCategoryIcon(categoryName),
+                                            contentDescription = categoryName,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "${catChannels.size}",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            text = categoryName,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "${catChannels.size}",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
                                     }
-                                }
 
-                                val itemHeight = if (isTv) 128.dp else 138.dp
-                                val rowsCount = if (horizontalGridRowCount > 0) horizontalGridRowCount else 1
-                                LazyHorizontalGrid(
-                                    rows = GridCells.Fixed(rowsCount),
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth().height(itemHeight * rowsCount)
-                                ) {
-                                    lazyGridItemsIndexed(
-                                        items = catChannels,
-                                        key = { idx, channel -> channel.id ?: "${categoryName}_${channel.name}_$idx" }
-                                    ) { indexInCat, channel ->
-                                        val globalIndex = filteredChannels.indexOf(channel)
-                                        val isFav = channel.name != null && favoriteNames.contains(channel.name)
-                                        val isLeftmost = (indexInCat / rowsCount == 0)
-                                        val targetIndex = lastFocusedChannelIndex.coerceAtMost(filteredChannels.lastIndex.coerceAtLeast(0))
-                                        val isTargetFocusIndex = (globalIndex == targetIndex)
+                                    val itemHeight = if (isTv) 128.dp else 138.dp
+                                    val rowsCount = if (horizontalGridRowCount > 0) horizontalGridRowCount else 1
+                                    LazyHorizontalGrid(
+                                        rows = GridCells.Fixed(rowsCount),
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth().height(itemHeight * rowsCount)
+                                    ) {
+                                        lazyGridItemsIndexed(
+                                            items = catChannels,
+                                            key = { idx, channel -> channel.id ?: "${categoryName}_${channel.name}_$idx" }
+                                        ) { indexInCat, channel ->
+                                            val globalIndex = orderedHorizontalChannels.indexOf(channel)
+                                            val isFav = channel.name != null && favoriteNames.contains(channel.name)
+                                            val isLeftmost = (indexInCat / rowsCount == 0)
+                                            val targetIndex = lastFocusedChannelIndex.coerceAtMost(orderedHorizontalChannels.lastIndex.coerceAtLeast(0))
+                                            val isTargetFocusIndex = (globalIndex == targetIndex)
 
-                                        OmniChannelGridItem(
-                                            channel = channel, isFavorite = isFav,
-                                            isLeftmost = isLeftmost,
-                                            onLeftKey = { isSidebarVisible = true },
-                                            onFocusGained = {
-                                                if (globalIndex >= 0) lastFocusedChannelIndex = globalIndex
-                                            },
-                                            modifier = (if (isTargetFocusIndex) Modifier.focusRequester(restoreChannelFocusRequester) else Modifier)
-                                                .width(if (isTv) 124.dp else 136.dp),
-                                            onSelected = {
-                                                prefManager.myPrefs.currChannelName = channel.name
-                                                prefManager.myPrefs.currChannelUrl = channel.url ?: channel.m3u8Url ?: channel.mpdUrl
-                                                prefManager.savePreferences()
-                                                if (freeJioCatchup) {
-                                                    catchupChannelTarget = channel
-                                                } else {
-                                                    OmniDataManager.currentChannelList = filteredChannels
-                                                    if (PlayerCommandBus.isInPipMode) {
-                                                        try { PlayerCommandBus.requestClosePip() } catch (_: Exception) {}
+                                            OmniChannelGridItem(
+                                                channel = channel, isFavorite = isFav,
+                                                isLeftmost = isLeftmost,
+                                                onLeftKey = { isSidebarVisible = true },
+                                                onFocusGained = {
+                                                    if (globalIndex >= 0) lastFocusedChannelIndex = globalIndex
+                                                },
+                                                modifier = (if (isTargetFocusIndex) Modifier.focusRequester(restoreChannelFocusRequester) else Modifier)
+                                                    .width(if (isTv) 124.dp else 136.dp),
+                                                onSelected = {
+                                                    prefManager.myPrefs.currChannelName = channel.name
+                                                    prefManager.myPrefs.currChannelUrl = channel.url ?: channel.m3u8Url ?: channel.mpdUrl
+                                                    prefManager.savePreferences()
+                                                    if (freeJioCatchup) {
+                                                        catchupChannelTarget = channel
+                                                    } else {
+                                                        OmniDataManager.currentChannelList = orderedHorizontalChannels
+                                                        if (PlayerCommandBus.isInPipMode) {
+                                                            try { PlayerCommandBus.requestClosePip() } catch (_: Exception) {}
+                                                        }
+                                                        val intent = Intent(context, OmniPlayerActivity::class.java).apply { putExtra("channel_index", if (globalIndex >= 0) globalIndex else 0) }
+                                                        context.startActivity(intent)
                                                     }
-                                                    val intent = Intent(context, OmniPlayerActivity::class.java).apply { putExtra("channel_index", if (globalIndex >= 0) globalIndex else 0) }
-                                                    context.startActivity(intent)
+                                                },
+                                                onLongClick = {
+                                                    val favStatus = favoritesStore.load().any { it.name == channel.name }
+                                                    if (favStatus) {
+                                                        favoritesStore.remove(channel.name ?: "")
+                                                        Toast.makeText(context, "${channel.name} - removed from Favorites", Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        favoritesStore.add(channel)
+                                                        Toast.makeText(context, "${channel.name} - added to Favorites", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    val updatedFavs = favoritesStore.load().map { it.name }.toSet()
+                                                    viewModel.favoriteNames.value = updatedFavs
+                                                    favoriteRefreshTick++
                                                 }
-                                            },
-                                            onLongClick = {
-                                                val favStatus = favoritesStore.load().any { it.name == channel.name }
-                                                if (favStatus) {
-                                                    favoritesStore.remove(channel.name ?: "")
-                                                    Toast.makeText(context, "${channel.name} - removed from Favorites", Toast.LENGTH_SHORT).show()
-                                                } else {
-                                                    favoritesStore.add(channel)
-                                                    Toast.makeText(context, "${channel.name} - added to Favorites", Toast.LENGTH_SHORT).show()
-                                                }
-                                                val updatedFavs = favoritesStore.load().map { it.name }.toSet()
-                                                viewModel.favoriteNames.value = updatedFavs
-                                                favoriteRefreshTick++
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1405,6 +1453,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
             prefManager = prefManager,
             availableServers = availableServers,
             currentServer = currentServer,
+            availableCategories = allAvailableCategories,
             onServerSelected = { server ->
                 if (currentServer.url != server.url) currentServer = server
             },
@@ -1561,10 +1610,15 @@ fun OmniCatchupOverlay(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                val catchupLogoReq = remember(channel.logo) {
-                    if (channel.logo.isNullOrBlank()) null
+                val catchupLogoUrl = remember(channel.logo, preferenceManager.myPrefs.isHTTPS) {
+                    val url = channel.logo
+                    if (url.isNullOrBlank()) null
+                    else com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(url, preferenceManager.myPrefs.isHTTPS)
+                }
+                val catchupLogoReq = remember(catchupLogoUrl) {
+                    if (catchupLogoUrl.isNullOrBlank()) null
                     else ImageRequest.Builder(context)
-                        .data(channel.logo)
+                        .data(catchupLogoUrl)
                         .crossfade(true)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
@@ -1684,14 +1738,14 @@ fun OmniChannelGridItem(
     val isTv = remember { DeviceUtils.isTvDevice(context) }
     val prefManager = remember { SkySharedPref.getInstance(context) }
 
-    val logoUrl = remember(channel.logo) {
+    val logoUrl = remember(channel.logo, prefManager.myPrefs.isHTTPS) {
         val url = channel.logo
-        if (url != null && prefManager.myPrefs.isHTTPS && (url.contains("127.0.0.1") || url.contains("localhost"))) {
-            url.replace("http://", "https://")
-        } else url
+        if (url.isNullOrBlank()) null
+        else com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(url, prefManager.myPrefs.isHTTPS)
     }
 
-    val logoReq = remember(logoUrl) {
+    var retryCount by remember(logoUrl) { mutableIntStateOf(0) }
+    val logoReq = remember(logoUrl, retryCount) {
         if (logoUrl.isNullOrBlank()) null
         else ImageRequest.Builder(context)
             .data(logoUrl)
@@ -1700,6 +1754,18 @@ fun OmniChannelGridItem(
             .diskCachePolicy(CachePolicy.ENABLED)
             .build()
     }
+
+    val logoPainter = rememberAsyncImagePainter(
+        model = logoReq,
+        onState = { state ->
+            if (state is AsyncImagePainter.State.Error && retryCount < 3) {
+                scope.launch {
+                    delay(1500L * (retryCount + 1))
+                    retryCount++
+                }
+            }
+        }
+    )
 
 
     Box(
@@ -1766,8 +1832,8 @@ fun OmniChannelGridItem(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier = Modifier.fillMaxWidth()) {
-                AsyncImage(
-                    model = logoReq,
+                Image(
+                    painter = logoPainter,
                     contentDescription = channel.name,
                     modifier = Modifier
                         .fillMaxWidth()

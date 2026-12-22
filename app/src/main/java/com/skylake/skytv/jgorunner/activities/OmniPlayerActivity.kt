@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -28,7 +29,7 @@ import com.skylake.skytv.jgorunner.utils.LogCollector
 class OmniPlayerActivity : ComponentActivity() {
     private var initialIndex by mutableIntStateOf(0)
     private var intentTrigger by mutableIntStateOf(0)
-    private var channelList: List<OmniChannel> = emptyList()
+    private var channelList by mutableStateOf<List<OmniChannel>>(emptyList())
     private val prefManager by lazy { SkySharedPref.getInstance(this) }
     private val displayManager by lazy { getSystemService(Context.DISPLAY_SERVICE) as DisplayManager }
 
@@ -139,6 +140,12 @@ class OmniPlayerActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             super.onBackPressed()
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        PlayerCommandBus.setOnStateChanged(null)
+        PlayerCommandBus.setPipRequestHandlers(openApp = {}, closePip = {})
     }
 
     override fun onStart() {
