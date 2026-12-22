@@ -352,7 +352,24 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     val searchFocusRequester = remember { FocusRequester() }
     val firstChannelFocusRequester = remember { FocusRequester() }
 
-    val hasCategories = remember(channels) { channels.any { !it.group.isNullOrBlank() } }
+    val langFilteredChannels = remember(channels, selectedLanguages, freeOnly, favoritesOnly, favoriteNames) {
+        if (selectedLanguages.isEmpty() && !freeOnly && !favoritesOnly) {
+            channels
+        } else {
+            channels.filter { channel ->
+                val matchesLanguage = selectedLanguages.isEmpty() || selectedLanguages.any { filter ->
+                    channel.language?.contains(filter, ignoreCase = true) == true ||
+                            filter.contains(channel.language.orEmpty(), ignoreCase = true)
+                }
+                val matchesFreeOnly = !freeOnly || !channel.requiresSubscription
+                val matchesFavoritesOnly = !favoritesOnly || (channel.name != null && favoriteNames.contains(channel.name))
+
+                matchesLanguage && matchesFreeOnly && matchesFavoritesOnly
+            }
+        }
+    }
+
+    val hasCategories = remember(langFilteredChannels) { langFilteredChannels.any { !it.group.isNullOrBlank() } }
     val hasLanguages = remember(channels) { channels.any { !it.language.isNullOrBlank() } }
 
     fun triggerAutoplay(channelList: List<OmniChannel>) {
@@ -522,6 +539,16 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                         )
                     )
                     .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
+                    .onPreviewKeyEvent { event ->
+                        if (event.key == Key.Back || event.key == Key.Escape) {
+                            if (event.type == KeyEventType.KeyDown) {
+                                isSidebarVisible = false
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -597,24 +624,26 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     }
                 }
 
-                val sidebarCategories = remember(channels, selectedCategories) {
-                    val allCats = channels.mapNotNull { it.group }.distinct().sorted()
-                    if (selectedCategories.isEmpty()) {
-                        allCats
-                    } else {
-                        allCats.filter { cat ->
-                            selectedCategories.any { sel -> sel.equals(cat, ignoreCase = true) }
-                        }
-                    }
-                }
-                val categoryCountsMap = remember(channels) {
+                val categoryCountsMap = remember(langFilteredChannels) {
                     val map = mutableMapOf<String, Int>()
-                    channels.forEach { ch ->
+                    langFilteredChannels.forEach { ch ->
                         ch.group?.let { grp ->
                             map[grp] = (map[grp] ?: 0) + 1
                         }
                     }
                     map
+                }
+
+                val sidebarCategories = remember(langFilteredChannels, selectedCategories, categoryCountsMap) {
+                    val allCats = langFilteredChannels.mapNotNull { it.group }.distinct().sorted()
+                    val nonZeroCats = allCats.filter { cat -> (categoryCountsMap[cat] ?: 0) > 0 }
+                    if (selectedCategories.isEmpty()) {
+                        nonZeroCats
+                    } else {
+                        nonZeroCats.filter { cat ->
+                            selectedCategories.any { sel -> sel.equals(cat, ignoreCase = true) }
+                        }
+                    }
                 }
 
                 val hasActiveFilters = selectedCategories.isNotEmpty() || sidebarSelectedCategory != null
@@ -652,7 +681,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                         OmniSidebarCategoryItem(
                             label = "ALL",
                             icon = Icons.Default.GridView,
-                            count = channels.size,
+                            count = langFilteredChannels.size,
                             isSelected = (sidebarSelectedCategory == null && selectedCategories.isEmpty()),
                             modifier = Modifier.focusRequester(sidebarCategoryFocusRequester),
                             onRightKey = { isSidebarVisible = false },
@@ -1256,7 +1285,7 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     }
 
     if (showCategoryDialog) {
-        val categoriesList = remember(channels) { channels.mapNotNull { it.group }.distinct().sorted() }
+        val categoriesList = remember(langFilteredChannels) { langFilteredChannels.mapNotNull { it.group }.distinct().sorted() }
         MultiSelectFilterDialog(
             title = "Categories", options = categoriesList, selectedOptions = selectedCategories,
             onDismiss = { showCategoryDialog = false },
