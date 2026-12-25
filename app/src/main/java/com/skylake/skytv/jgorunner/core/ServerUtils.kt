@@ -35,7 +35,7 @@ suspend fun checkServerStatus(
     port: Int = 5350,
     onLoginSuccess: () -> Unit,
     onLoginFailure: () -> Unit,
-    onServerDown: () -> Unit,
+    onServerDown: (reason: String?) -> Unit,
     baseDelay: Long = 100L,
     maxDelay: Long = 1500L,
     maxAttempts: Int = 10,
@@ -51,7 +51,29 @@ suspend fun checkServerStatus(
     when (state) {
         is ServerHealthState.RunningAndAuthenticated -> onLoginSuccess()
         is ServerHealthState.RunningLoginRequired -> onLoginFailure()
-        is ServerHealthState.Down -> onServerDown()
-        else -> onServerDown()
+        is ServerHealthState.Down -> onServerDown(state.reason)
+        else -> onServerDown(null)
     }
+}
+
+suspend fun checkServerStatus(
+    port: Int,
+    onLoginSuccess: () -> Unit,
+    onLoginFailure: () -> Unit,
+    onServerDown: () -> Unit,
+    baseDelay: Long = 100L,
+    maxDelay: Long = 1500L,
+    maxAttempts: Int = 10,
+    isHTTPS: Boolean = false
+) {
+    checkServerStatus(
+        port = port,
+        onLoginSuccess = onLoginSuccess,
+        onLoginFailure = onLoginFailure,
+        onServerDown = { _ -> onServerDown() },
+        baseDelay = baseDelay,
+        maxDelay = maxDelay,
+        maxAttempts = maxAttempts,
+        isHTTPS = isHTTPS
+    )
 }

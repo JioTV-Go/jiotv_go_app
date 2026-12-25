@@ -80,6 +80,11 @@ import com.skylake.skytv.jgorunner.ui.screens.ZoneScreen
 import com.skylake.skytv.jgorunner.ui.theme.JGOTheme
 import com.skylake.skytv.jgorunner.services.CastManager
 import com.skylake.skytv.jgorunner.ui.components.JTVUISelectorPopup
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.skylake.skytv.jgorunner.data.OmniFavoriteEntry
+import com.skylake.skytv.jgorunner.data.OmniFavoritesStore
+import com.skylake.skytv.jgorunner.ui.tvhome.Channel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -261,7 +266,6 @@ class MainActivity : FragmentActivity() {
         if (currentVersion > lastVersion) {
             Log.d("App-JGX", "App updated")
 
-
             val backupPrefs = skySharedPref.myPrefs.copy()
 
             skySharedPref.clearPreferences()
@@ -298,23 +302,48 @@ class MainActivity : FragmentActivity() {
                 recentChannels = backupPrefs.recentChannels,
                 selectedScreenTV = backupPrefs.selectedScreenTV,
                 selectedRemoteNavTV = backupPrefs.selectedRemoteNavTV,
-
-//                custURL = backupPrefs.custURL,
-//                channelListJson = backupPrefs.channelListJson,
-//                expDebug = backupPrefs.expDebug,
-//                lastSelectedCategoryExp = backupPrefs.lastSelectedCategoryExp,
-//                showPLAYLIST = backupPrefs.showPLAYLIST,
-
+                omniFavoritesJson = backupPrefs.omniFavoritesJson,
             )
             skySharedPref.savePreferences()
 
-//            skySharedPref.myPrefs = backupPrefs // for all
-//            skySharedPref.savePreferences()
+            migrateLegacyFavoritesIfNeeded(skySharedPref)
 
             prefs.edit {
                 putLong("last_version_code", currentVersion)
             }
+        }
+    }
 
+    private fun migrateLegacyFavoritesIfNeeded(pref: SkySharedPref) {
+        val omniStore = OmniFavoritesStore(pref)
+        val currentOmniFavs = omniStore.load()
+
+        if (currentOmniFavs.isNotEmpty()) {
+            Log.d("App-JGX", "Omni UI favorites already present (${currentOmniFavs.size} items), skipping migration.")
+            return
+        }
+
+        val appPrefs = getSharedPreferences("sky_jtv_prefs", MODE_PRIVATE)
+        val legacyJson = appPrefs.getString("favorites_json", null) ?: return
+
+        if (legacyJson.isBlank() || legacyJson == "[]") return
+
+        try {
+            val type = object : TypeToken<List<Channel>>() {}.type
+            val legacyFavs: List<Channel> = Gson().fromJson(legacyJson, type) ?: emptyList()
+
+            if (legacyFavs.isNotEmpty()) {
+                val migratedEntries = legacyFavs.map { channel ->
+                    OmniFavoriteEntry(
+                        name = channel.channel_name,
+                        url = channel.channel_url
+                    )
+                }
+                omniStore.save(migratedEntries)
+                Log.d("App-JGX", "Migrated ${migratedEntries.size} legacy TV UI favorites to Omni UI")
+            }
+        } catch (e: Exception) {
+            Log.e("App-JGX", "Failed to migrate legacy TV UI favorites", e)
         }
     }
 
@@ -1044,10 +1073,13 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 },
-                onServerDown = {
+                onServerDown = { reason ->
                     CoroutineScope(Dispatchers.Main).launch {
                         isServerRunning = false
                         isGlowBox = false
+                        if (!reason.isNullOrBlank()) {
+                            outputText = reason
+                        }
                         Toast.makeText(this@MainActivity, "Server is down", Toast.LENGTH_SHORT)
                             .show()
                     }

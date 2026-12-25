@@ -44,6 +44,20 @@ class BinaryService : Service() {
     // LiveData to observe the output of the ran binary
     val binaryOutput: MutableLiveData<String> = MutableLiveData("")
 
+    fun clearAndSetOutput(output: String) {
+        binaryOutput.postValue(output)
+        try {
+            val pref = SkySharedPref.getInstance(this)
+            pref.myPrefs.widgetLogs = output
+            pref.savePreferences()
+            val refreshIntent = Intent("com.skylake.skytv.jgorunner.widgets.action.REFRESH")
+            refreshIntent.setPackage(packageName)
+            sendBroadcast(refreshIntent)
+        } catch (e: Exception) {
+            Log.e("BinaryService", "Error setting widget logs", e)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()

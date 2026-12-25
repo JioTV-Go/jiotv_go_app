@@ -131,6 +131,7 @@ class SkySharedPref(context: Context) {
             putBoolean("omni_use_horizontal_grid", prefs.omniUseHorizontalGrid)
             putInt("omni_horizontal_grid_row_count", prefs.omniHorizontalGridRowCount)
             putString("omni_horizontal_category_order", prefs.omniHorizontalCategoryOrder)
+            putBoolean("omni_use_official_logos", prefs.omniUseOfficialLogos)
             putBoolean("isHTTPS", prefs.isHTTPS)
         }
     }
@@ -218,7 +219,7 @@ class SkySharedPref(context: Context) {
             omniSelectedCategories = sharedPreferences.getString("omni_selected_categories", "[]"),
             omniSelectedLanguages = sharedPreferences.getString("omni_selected_languages", "[]"),
             omniAutoStartAppOnBoot = sharedPreferences.getBoolean("omni_autostart_app_boot", false),
-            omniAutoOpenServer = sharedPreferences.getString("omni_auto_open_server", "Jio"),
+            omniAutoOpenServer = sharedPreferences.getString("omni_auto_open_server", "JioTV Go"),
             omniGridColumnCount = sharedPreferences.getInt("omniGridColumnCount", 0),
             omniPreferredAudioLanguage = sharedPreferences.getString("omni_preferred_audio_language", "Auto"),
             omniDirectExit = sharedPreferences.getBoolean("omniDirectExit", false),
@@ -226,6 +227,7 @@ class SkySharedPref(context: Context) {
             omniUseHorizontalGrid = sharedPreferences.getBoolean("omni_use_horizontal_grid", false),
             omniHorizontalGridRowCount = sharedPreferences.getInt("omni_horizontal_grid_row_count", 1),
             omniHorizontalCategoryOrder = sharedPreferences.getString("omni_horizontal_category_order", null),
+            omniUseOfficialLogos = sharedPreferences.getBoolean("omni_use_official_logos", true),
             isHTTPS = sharedPreferences.getBoolean("isHTTPS", false)
         )
     }
@@ -323,7 +325,7 @@ class SkySharedPref(context: Context) {
         var omniSelectedCategories: String? = "[]",
         var omniSelectedLanguages: String? = "[]",
         var omniAutoStartAppOnBoot: Boolean = false,
-        var omniAutoOpenServer: String? = "Jio",
+        var omniAutoOpenServer: String? = "JioTV Go",
         var omniGridColumnCount: Int = 0,
         var omniPreferredAudioLanguage: String? = "Auto",
         var omniDirectExit: Boolean = false,
@@ -331,6 +333,7 @@ class SkySharedPref(context: Context) {
         var omniUseHorizontalGrid: Boolean = false,
         var omniHorizontalGridRowCount: Int = 1,
         var omniHorizontalCategoryOrder: String? = null,
+        var omniUseOfficialLogos: Boolean = true,
         var isHTTPS: Boolean = false,
     )
 }

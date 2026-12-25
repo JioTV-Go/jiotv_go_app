@@ -120,6 +120,7 @@ import com.skylake.skytv.jgorunner.ui.components.OmniPlayerSettingsDialog
 import com.skylake.skytv.jgorunner.utils.DeviceUtils
 import com.skylake.skytv.jgorunner.utils.applyTrustAllSslIfHttps
 import com.skylake.skytv.jgorunner.utils.ensureCorrectScheme
+import com.skylake.skytv.jgorunner.utils.rememberOmniLogoPainter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -346,6 +347,17 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
 
     LaunchedEffect(currentServer) {
         hasAutoplayed = false
+        if (currentServer.url == FAVORITES_SERVER_URL || currentServer.name.equals("Favorites", ignoreCase = true)) {
+            viewModel.favoritesOnly.value = true
+        }
+    }
+
+    LaunchedEffect(settingsUpdateTrigger) {
+        val autoOpen = prefManager.myPrefs.omniAutoOpenServer
+        if (autoOpen == FAVORITES_SERVER_URL || autoOpen?.equals("Favorites", ignoreCase = true) == true) {
+            currentServer = favoriteServer
+            viewModel.favoritesOnly.value = true
+        }
     }
 
     LaunchedEffect(favoriteRefreshTick) {
@@ -439,9 +451,8 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                 } catch (_: Exception) {}
             }
             val favs = favoritesStore.load()
-            val newChannels = if (fullChannelList.isNotEmpty()) {
-                val favMap = favs.associateBy { it.name }
-                fullChannelList.filter { favMap.containsKey(it.name) }
+            val displayList = if (fullChannelList.isNotEmpty()) {
+                fullChannelList
             } else {
                 favs.map { fav ->
                     OmniChannel(
@@ -451,12 +462,15 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                     )
                 }
             }
-            channels = newChannels
-            viewModel.setChannels(newChannels)
+            channels = displayList
+            viewModel.setChannels(displayList)
+            viewModel.favoritesOnly.value = true
             delay(100)
             isLoading = false
             errorMessage = null
-            triggerAutoplay(newChannels)
+            val favMap = favs.associateBy { it.name }
+            val favChannels = displayList.filter { favMap.containsKey(it.name) }
+            triggerAutoplay(favChannels)
         } else {
             if (fullChannelList.isEmpty()) {
                 isLoading = true
@@ -476,6 +490,11 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                 }
                 delay(100)
                 isLoading = false
+            } else {
+                channels = fullChannelList
+                viewModel.setChannels(fullChannelList)
+                isLoading = false
+                errorMessage = null
             }
         }
     }
@@ -588,6 +607,9 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                 viewModel.selectedCategories.value = emptySet()
                                 viewModel.selectedLanguages.value = emptySet()
                                 viewModel.favoritesOnly.value = false
+                                if (currentServer.url == FAVORITES_SERVER_URL) {
+                                    currentServer = freeJioServer
+                                }
                                 prefManager.myPrefs.omniSelectedCategories = "[]"
                                 prefManager.myPrefs.omniSelectedLanguages = "[]"
                                 prefManager.savePreferences()
@@ -928,7 +950,13 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                             .onFocusChanged { favoritesFocused = it.isFocused }
                             .border(2.dp, if (favoritesFocused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
                             .clickable {
-                                viewModel.favoritesOnly.value = !favoritesOnly
+                                val nextChecked = !favoritesOnly
+                                viewModel.favoritesOnly.value = nextChecked
+                                if (!nextChecked && currentServer.url == FAVORITES_SERVER_URL) {
+                                    currentServer = freeJioServer
+                                } else if (nextChecked && currentServer.url != FAVORITES_SERVER_URL) {
+                                    currentServer = favoriteServer
+                                }
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
@@ -937,6 +965,11 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                                 checked = favoritesOnly,
                                 onCheckedChange = { checked ->
                                     viewModel.favoritesOnly.value = checked
+                                    if (!checked && currentServer.url == FAVORITES_SERVER_URL) {
+                                        currentServer = freeJioServer
+                                    } else if (checked && currentServer.url != FAVORITES_SERVER_URL) {
+                                        currentServer = favoriteServer
+                                    }
                                 },
                                 modifier = Modifier.size(18.dp)
                             )
@@ -1405,6 +1438,10 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
                 autoOpenServerName = selectedServer
                 prefManager.myPrefs.omniAutoOpenServer = selectedServer
                 prefManager.savePreferences()
+                if (selectedServer == FAVORITES_SERVER_URL || selectedServer.equals("Favorites", ignoreCase = true)) {
+                    currentServer = favoriteServer
+                    viewModel.favoritesOnly.value = true
+                }
                 settingsUpdateTrigger++
                 showAutoOpenServerDialog = false
             }
@@ -1459,6 +1496,11 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
             },
             onDismiss = { showPlayerSettingsDialog = false },
             onSettingsChanged = {
+                val autoOpen = prefManager.myPrefs.omniAutoOpenServer
+                if (autoOpen == FAVORITES_SERVER_URL || autoOpen?.equals("Favorites", ignoreCase = true) == true) {
+                    currentServer = favoriteServer
+                    viewModel.favoritesOnly.value = true
+                }
                 settingsUpdateTrigger++
                 favoriteRefreshTick++
             },
@@ -1610,21 +1652,12 @@ fun OmniCatchupOverlay(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                val catchupLogoUrl = remember(channel.logo, preferenceManager.myPrefs.isHTTPS) {
-                    val url = channel.logo
-                    if (url.isNullOrBlank()) null
-                    else com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(url, preferenceManager.myPrefs.isHTTPS)
-                }
-                val catchupLogoReq = remember(catchupLogoUrl) {
-                    if (catchupLogoUrl.isNullOrBlank()) null
-                    else ImageRequest.Builder(context)
-                        .data(catchupLogoUrl)
-                        .crossfade(true)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                }
-                AsyncImage(model = catchupLogoReq, contentDescription = channel.name, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Fit)
+                val catchupLogoPainter = rememberOmniLogoPainter(
+                    rawLogo = channel.logo,
+                    localBaseUrl = localBaseURL,
+                    useOfficialLogos = preferenceManager.myPrefs.omniUseOfficialLogos
+                )
+                Image(painter = catchupLogoPainter, contentDescription = channel.name, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Fit)
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = channel.name ?: "", color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1738,33 +1771,15 @@ fun OmniChannelGridItem(
     val isTv = remember { DeviceUtils.isTvDevice(context) }
     val prefManager = remember { SkySharedPref.getInstance(context) }
 
-    val logoUrl = remember(channel.logo, prefManager.myPrefs.isHTTPS) {
-        val url = channel.logo
-        if (url.isNullOrBlank()) null
-        else com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(url, prefManager.myPrefs.isHTTPS)
+    val localBaseURL = remember(prefManager.myPrefs.isHTTPS, prefManager.myPrefs.jtvGoServerPort) {
+        val scheme = if (prefManager.myPrefs.isHTTPS) "https" else "http"
+        "$scheme://127.0.0.1:${prefManager.myPrefs.jtvGoServerPort}"
     }
 
-    var retryCount by remember(logoUrl) { mutableIntStateOf(0) }
-    val logoReq = remember(logoUrl, retryCount) {
-        if (logoUrl.isNullOrBlank()) null
-        else ImageRequest.Builder(context)
-            .data(logoUrl)
-            .crossfade(true)
-            .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
-            .build()
-    }
-
-    val logoPainter = rememberAsyncImagePainter(
-        model = logoReq,
-        onState = { state ->
-            if (state is AsyncImagePainter.State.Error && retryCount < 3) {
-                scope.launch {
-                    delay(1500L * (retryCount + 1))
-                    retryCount++
-                }
-            }
-        }
+    val logoPainter = rememberOmniLogoPainter(
+        rawLogo = channel.logo,
+        localBaseUrl = localBaseURL,
+        useOfficialLogos = prefManager.myPrefs.omniUseOfficialLogos
     )
 
 

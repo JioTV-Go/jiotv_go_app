@@ -246,7 +246,9 @@ fun HomeScreen(
         Spacer(modifier = Modifier.height(10.dp))
 
         Column(
-            modifier = Modifier.alpha(if (isServerRunning) 1f else 0f)
+            modifier = Modifier.alpha(
+                if (isServerRunning || (outputText.isNotEmpty() && outputText != "ℹ️ Output logs" && outputText != "Server stopped")) 1f else 0f
+            )
         ) {
             val outputScrollState = rememberScrollState()
 

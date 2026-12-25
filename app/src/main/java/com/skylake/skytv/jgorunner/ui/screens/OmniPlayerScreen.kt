@@ -18,6 +18,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,6 +82,7 @@ import com.skylake.skytv.jgorunner.utils.LogCollector
 import com.skylake.skytv.jgorunner.utils.DeviceUtils
 import com.skylake.skytv.jgorunner.utils.SafeDns
 import com.skylake.skytv.jgorunner.utils.OmniMediaDrmCallback
+import com.skylake.skytv.jgorunner.utils.rememberOmniLogoPainter
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -479,6 +481,8 @@ fun OmniPlayerScreen(
             .build()
     }
 
+    var isHlsFastStartCapped by remember { mutableStateOf(false) }
+
     val trackSelector = remember {
         val adaptiveFactory = AdaptiveTrackSelection.Factory(
             2_000,
@@ -497,6 +501,17 @@ fun OmniPlayerScreen(
                     .setAllowVideoMixedDecoderSupportAdaptiveness(true)
             )
         }
+    }
+
+    fun restoreFullQuality() {
+        val resolvedHeight = if (qualityMaxHeight <= 0) Int.MAX_VALUE else qualityMaxHeight
+        trackSelector.setParameters(
+            trackSelector.buildUponParameters()
+                .setMaxVideoSize(Int.MAX_VALUE, resolvedHeight)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setForceHighestSupportedBitrate(false)
+        )
+        isHlsFastStartCapped = false
     }
 
     val exoPlayer = remember {
@@ -575,6 +590,10 @@ fun OmniPlayerScreen(
                         isBuffering = (state == Player.STATE_BUFFERING)
                         if (state == Player.STATE_READY) {
                             playerError = null
+                            if (isHlsFastStartCapped) {
+                                restoreFullQuality()
+                                OmniPerf.d("HLS fast-start cap lifted -> ramping to full HD")
+                            }
                             LogCollector.log("OmniPlayer: Playback STATE_READY for channel: ${activeChannel?.name}")
                         }
                     }
@@ -808,9 +827,33 @@ fun OmniPlayerScreen(
 
             OmniPerf.d("Resolved type=$streamType url=$playbackUrl license=$resolvedLicenseUrl")
 
+            val prefManager = com.skylake.skytv.jgorunner.data.SkySharedPref.getInstance(context)
+            val localBaseURL = run {
+                val scheme = if (prefManager.myPrefs.isHTTPS) "https" else "http"
+                "$scheme://127.0.0.1:${prefManager.myPrefs.jtvGoServerPort}"
+            }
+            val logoUrls = com.skylake.skytv.jgorunner.utils.OmniLogoUtils.getOmniLogoUrls(
+                rawLogo = ch.logo,
+                localBaseUrl = localBaseURL,
+                useOfficialLogos = prefManager.myPrefs.omniUseOfficialLogos
+            )
+            val resolvedLogoUrl = logoUrls?.first ?: logoUrls?.second ?: ch.logo
+
+            val mediaMetadata = androidx.media3.common.MediaMetadata.Builder()
+                .setTitle(ch.name ?: "Unknown Channel")
+                .setSubtitle(
+                    if (isMovieOrVod) "Catchup"
+                    else ch.group?.takeIf { it.isNotBlank() } ?: "Live TV"
+                )
+                .apply {
+                    resolvedLogoUrl?.takeIf { it.isNotBlank() }?.let { setArtworkUri(it.toUri()) }
+                }
+                .build()
+
             val mediaItemBuilder = MediaItem.Builder()
                 .setUri(playbackUrl.toUri())
                 .setMediaId(ch.id ?: playbackUrl)
+                .setMediaMetadata(mediaMetadata)
                 .setMimeType(
                     if (streamType == OmniStreamType.DASH_WIDEVINE) MimeTypes.APPLICATION_MPD
                     else MimeTypes.APPLICATION_M3U8
@@ -868,6 +911,20 @@ fun OmniPlayerScreen(
                         .setLoadErrorHandlingPolicy(fastErrorPolicy)
                         .createMediaSource(mediaItem)
                 }
+            }
+
+            if (streamType == OmniStreamType.HLS_PLAIN) {
+                val capHeight = if (qualityMaxHeight in 1..480) qualityMaxHeight else 480
+                trackSelector.setParameters(
+                    trackSelector.buildUponParameters()
+                        .setMaxVideoSize(Int.MAX_VALUE, capHeight)
+                        .setMaxVideoBitrate(800_000)
+                        .setForceHighestSupportedBitrate(false)
+                )
+                isHlsFastStartCapped = true
+                OmniPerf.d("HLS fast-start cap applied (<=800Kbps / ${capHeight}p)")
+            } else if (isHlsFastStartCapped) {
+                restoreFullQuality()
             }
 
             OmniPerf.d("Calling exoPlayer.setMediaSource() (currentState=${exoPlayer.playbackState})")
@@ -1021,6 +1078,27 @@ fun OmniPlayerScreen(
         )
         onDispose {
             com.skylake.skytv.jgorunner.services.player.PlayerCommandBus.clearHandlers()
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val mediaBridge = com.skylake.skytv.jgorunner.services.player.OmniMediaSessionBridge(
+            context = context,
+            exoPlayer = exoPlayer,
+            hasMultipleChannels = { activeList.size > 1 },
+            onNextChannel = {
+                if (activeList.isNotEmpty()) {
+                    currentIndex = (currentIndex + 1) % activeList.size
+                }
+            },
+            onPrevChannel = {
+                if (activeList.isNotEmpty()) {
+                    currentIndex = (currentIndex - 1 + activeList.size) % activeList.size
+                }
+            }
+        )
+        onDispose {
+            mediaBridge.release()
         }
     }
 
@@ -1611,17 +1689,18 @@ fun OmniPlayerOverlay(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val context = LocalContext.current
-                val logoReq = remember(channel?.logo) {
-                    ImageRequest.Builder(context)
-                        .data(channel?.logo)
-                        .size(128, 128)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .crossfade(false)
-                        .build()
+                val prefManager = remember { SkySharedPref.getInstance(context) }
+                val localBaseURL = remember(prefManager.myPrefs.isHTTPS, prefManager.myPrefs.jtvGoServerPort) {
+                    val scheme = if (prefManager.myPrefs.isHTTPS) "https" else "http"
+                    "$scheme://127.0.0.1:${prefManager.myPrefs.jtvGoServerPort}"
                 }
-                AsyncImage(
-                    model = logoReq,
+                val logoPainter = rememberOmniLogoPainter(
+                    rawLogo = channel?.logo,
+                    localBaseUrl = localBaseURL,
+                    useOfficialLogos = prefManager.myPrefs.omniUseOfficialLogos
+                )
+                Image(
+                    painter = logoPainter,
                     contentDescription = null,
                     modifier = Modifier
                         .size(66.dp)
@@ -1921,17 +2000,18 @@ fun OmniPlayerHud(channel: OmniChannel?, currentIndex: Int) {
         Column(modifier = Modifier.align(Alignment.BottomStart)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val context = LocalContext.current
-                val logoReq = remember(channel?.logo) {
-                    ImageRequest.Builder(context)
-                        .data(channel?.logo)
-                        .size(128, 128)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .crossfade(false)
-                        .build()
+                val prefManager = remember { SkySharedPref.getInstance(context) }
+                val localBaseURL = remember(prefManager.myPrefs.isHTTPS, prefManager.myPrefs.jtvGoServerPort) {
+                    val scheme = if (prefManager.myPrefs.isHTTPS) "https" else "http"
+                    "$scheme://127.0.0.1:${prefManager.myPrefs.jtvGoServerPort}"
                 }
-                AsyncImage(
-                    model = logoReq,
+                val logoPainter = rememberOmniLogoPainter(
+                    rawLogo = channel?.logo,
+                    localBaseUrl = localBaseURL,
+                    useOfficialLogos = prefManager.myPrefs.omniUseOfficialLogos
+                )
+                Image(
+                    painter = logoPainter,
                     contentDescription = null,
                     modifier = Modifier
                         .size(66.dp)
@@ -2168,14 +2248,19 @@ fun OmniSidePanel(
                                 .padding(3.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(channel.logo)
-                                    .size(coil.size.Size(128, 128))
-                                    .memoryCachePolicy(CachePolicy.ENABLED)
-                                    .diskCachePolicy(CachePolicy.ENABLED)
-                                    .crossfade(false)
-                                    .build(),
+                            val context = LocalContext.current
+                            val prefManager = remember { SkySharedPref.getInstance(context) }
+                            val localBaseURL = remember(prefManager.myPrefs.isHTTPS, prefManager.myPrefs.jtvGoServerPort) {
+                                val scheme = if (prefManager.myPrefs.isHTTPS) "https" else "http"
+                                "$scheme://127.0.0.1:${prefManager.myPrefs.jtvGoServerPort}"
+                            }
+                            val logoPainter = rememberOmniLogoPainter(
+                                rawLogo = channel.logo,
+                                localBaseUrl = localBaseURL,
+                                useOfficialLogos = prefManager.myPrefs.omniUseOfficialLogos
+                            )
+                            Image(
+                                painter = logoPainter,
                                 contentDescription = null,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Fit

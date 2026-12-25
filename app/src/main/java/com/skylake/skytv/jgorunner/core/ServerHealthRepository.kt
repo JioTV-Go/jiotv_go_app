@@ -182,8 +182,66 @@ object ServerHealthRepository {
         }
 
         Log.e(TAG, "Max attempts reached. Server is DOWN. Last Response Code: $lastResponseCode")
-        val state = ServerHealthState.Down("Max attempts ($maxAttempts) reached. Last code: $lastResponseCode")
+        val baseUrl = "$scheme://localhost:$port/"
+        val firstTwoLines = fetchUrlFirstTwoLines(baseUrl)
+        if (firstTwoLines.isNotEmpty()) {
+            com.skylake.skytv.jgorunner.services.BinaryService.instance?.clearAndSetOutput(firstTwoLines)
+        }
+        val reasonText = if (firstTwoLines.isNotEmpty()) {
+            firstTwoLines
+        } else {
+            "Max attempts ($maxAttempts) reached. Last code: $lastResponseCode"
+        }
+        val state = ServerHealthState.Down(reasonText)
         _healthState.value = state
         return@withContext state
+    }
+
+    fun extractFirstTwoLines(raw: String): String {
+        if (raw.isBlank()) return ""
+        val formatted = raw
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)</?(p|div|h[1-6]|title|header|section|li|tr)[^>]*>"), "\n")
+            .replace(Regex("<[^>]*>"), "")
+            .replace("&nbsp;", " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+
+        val lines = formatted.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        if (lines.isNotEmpty()) {
+            return lines.take(2).joinToString("\n")
+        }
+
+        return raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .joinToString("\n")
+    }
+
+    private fun fetchUrlFirstTwoLines(url: String): String {
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val bodyString = response.body?.string()?.trim() ?: ""
+                val rawText = if (bodyString.isNotEmpty()) {
+                    bodyString
+                } else {
+                    "HTTP ${response.code} ${response.message}"
+                }
+                extractFirstTwoLines(rawText)
+            }
+        } catch (e: Exception) {
+            val errText = e.message ?: e.toString()
+            extractFirstTwoLines(errText)
+        }
     }
 }

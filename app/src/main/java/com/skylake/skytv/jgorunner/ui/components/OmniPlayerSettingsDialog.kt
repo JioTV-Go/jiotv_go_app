@@ -49,7 +49,7 @@ import com.skylake.skytv.jgorunner.ui.screens.OmniServer
 enum class SettingsCategoryTab(val label: String, val icon: ImageVector) {
     PLAYBACK("Playback", Icons.Default.PlayCircle),
     UI_CONTROLS("UI & Controls", Icons.Default.Tune),
-    OTHER_SYSTEM("Other / System", Icons.Default.Settings)
+    OTHER_SYSTEM("System", Icons.Default.Settings)
 }
 
 @Composable
@@ -72,7 +72,10 @@ fun OmniPlayerSettingsDialog(
     // State holders for preference values so UI updates in real-time
     var currentQualityMaxHeight by remember { mutableIntStateOf(prefManager.myPrefs.omniQualityMaxHeight) }
     var currentAudioLanguage by remember { mutableStateOf(prefManager.myPrefs.omniPreferredAudioLanguage ?: "Auto") }
-    var currentAutoOpenServer by remember { mutableStateOf(prefManager.myPrefs.omniAutoOpenServer ?: "Jio") }
+    var currentAutoOpenServer by remember {
+        val saved = prefManager.myPrefs.omniAutoOpenServer
+        mutableStateOf(if (saved?.equals("Favorites", ignoreCase = true) == true || saved == "favorite://omni") "Favorites" else "JioTV Go")
+    }
     var currentGridColumnCount by remember { mutableIntStateOf(prefManager.myPrefs.omniGridColumnCount) }
     var currentGridRowCount by remember { mutableIntStateOf(prefManager.myPrefs.omniHorizontalGridRowCount) }
     var currentCategoryOrderJson by remember { mutableStateOf(prefManager.myPrefs.omniHorizontalCategoryOrder) }
@@ -200,14 +203,14 @@ fun OmniPlayerSettingsDialog(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Player & App Settings",
+                                text = "Player Settings",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = if (isPortrait) 16.sp else 18.sp,
                                 letterSpacing = 0.5.sp
                             )
                             Text(
-                                text = "Changes apply instantaneously",
+                                text = "Changes apply immediately",
                                 color = Color.Cyan.copy(alpha = 0.75f),
                                 fontSize = 11.sp
                             )
@@ -378,7 +381,7 @@ fun OmniPlayerSettingsDialog(
                                     }
                                     PlayerSettingsToggleItem(
                                         title = "Catchup Mode",
-                                        subtitle = "Enable EPG Catchup guide overlay when selecting channels",
+                                        subtitle = "Open catchup guide when selecting a channel",
                                         icon = Icons.Default.History,
                                         checked = checked,
                                         onCheckedChange = {
@@ -393,24 +396,24 @@ fun OmniPlayerSettingsDialog(
                                     val qualityLabel = qualityOptions.firstOrNull { it.second == currentQualityMaxHeight }?.first ?: "Auto"
 
                                     PlayerSettingsRowItem(
-                                        title = "Video Quality Limit",
-                                        subtitle = "Preferred max resolution ($qualityLabel)",
+                                        title = "Max Video Quality",
+                                        subtitle = "Current: $qualityLabel",
                                         icon = Icons.Default.HighQuality,
                                         onClick = { showQualityPicker = true }
                                     )
                                 }
                                 item {
                                     PlayerSettingsRowItem(
-                                        title = "Preferred Audio Language",
-                                        subtitle = "Selected: $currentAudioLanguage (Fallback if unavailable)",
+                                        title = "Audio Language",
+                                        subtitle = "Preferred: $currentAudioLanguage",
                                         icon = Icons.Default.Language,
                                         onClick = { showAudioLangPicker = true }
                                     )
                                 }
                                 item {
                                     PlayerSettingsRowItem(
-                                        title = "Auto Open Server",
-                                        subtitle = "Default server on launch ($currentAutoOpenServer)",
+                                        title = "Default Server",
+                                        subtitle = "Opens on launch: $currentAutoOpenServer",
                                         icon = Icons.Default.Dns,
                                         onClick = { showAutoOpenServerPicker = true }
                                     )
@@ -418,7 +421,7 @@ fun OmniPlayerSettingsDialog(
                                 item {
                                     PlayerSettingsToggleItem(
                                         title = "Autoplay First Channel",
-                                        subtitle = "Automatically open first channel on app launch",
+                                        subtitle = "Play the first channel on launch",
                                         icon = Icons.Default.PlayArrow,
                                         checked = autoFirstChecked,
                                         onCheckedChange = { isChecked ->
@@ -435,8 +438,8 @@ fun OmniPlayerSettingsDialog(
                                 }
                                 item {
                                     PlayerSettingsToggleItem(
-                                        title = "Autoplay Last Played",
-                                        subtitle = "Resume previous channel on app start",
+                                        title = "Resume Last Channel",
+                                        subtitle = "Play the last watched channel on launch",
                                         icon = Icons.Default.History,
                                         checked = autoLastChecked,
                                         onCheckedChange = { isChecked ->
@@ -456,8 +459,8 @@ fun OmniPlayerSettingsDialog(
                                         mutableStateOf(prefManager.myPrefs.enablePip)
                                     }
                                     PlayerSettingsToggleItem(
-                                        title = "Picture-in-Picture (PIP)",
-                                        subtitle = "Enable PIP when exiting player screen",
+                                        title = "Picture-in-Picture",
+                                        subtitle = "Minimize to PiP when leaving the player",
                                         icon = Icons.Default.PictureInPictureAlt,
                                         checked = checked,
                                         onCheckedChange = {
@@ -473,8 +476,8 @@ fun OmniPlayerSettingsDialog(
                             SettingsCategoryTab.UI_CONTROLS -> {
                                 item {
                                     PlayerSettingsToggleItem(
-                                        title = "Horizontal Category Grid",
-                                        subtitle = "Display channels in horizontal scrolling rows grouped by category",
+                                        title = "Horizontal Category Rows",
+                                        subtitle = "Group channels into horizontal rows",
                                         icon = Icons.Default.ViewStream,
                                         checked = horizontalGridEnabled,
                                         onCheckedChange = {
@@ -489,8 +492,8 @@ fun OmniPlayerSettingsDialog(
                                     item {
                                         val rowLabel = "$currentGridRowCount Row${if (currentGridRowCount > 1) "s" else ""}"
                                         PlayerSettingsRowItem(
-                                            title = "Category Grid Rows Count",
-                                            subtitle = "Currently set to: $rowLabel",
+                                            title = "Rows per Category",
+                                            subtitle = "Current: $rowLabel",
                                             icon = Icons.Default.TableRows,
                                             onClick = { showGridRowPicker = true }
                                         )
@@ -498,8 +501,8 @@ fun OmniPlayerSettingsDialog(
                                     item {
                                         val hasCustomOrder = !currentCategoryOrderJson.isNullOrBlank() && currentCategoryOrderJson != "[]"
                                         PlayerSettingsRowItem(
-                                            title = "Rearrange Categories",
-                                            subtitle = if (hasCustomOrder) "Custom category order applied" else "Default order (tap to reorder)",
+                                            title = "Category Order",
+                                            subtitle = if (hasCustomOrder) "Custom order active" else "Default order",
                                             icon = Icons.Default.SwapVert,
                                             onClick = { showRearrangeCategoriesDialog = true }
                                         )
@@ -509,8 +512,8 @@ fun OmniPlayerSettingsDialog(
                                         val colLabel = if (currentGridColumnCount <= 0) "Auto" else "$currentGridColumnCount Columns"
 
                                         PlayerSettingsRowItem(
-                                            title = "Grid Column Count",
-                                            subtitle = "Currently set to: $colLabel",
+                                            title = "Grid Columns",
+                                            subtitle = "Current: $colLabel",
                                             icon = Icons.Default.ViewModule,
                                             onClick = { showGridColumnPicker = true }
                                         )
@@ -521,8 +524,8 @@ fun OmniPlayerSettingsDialog(
                                         mutableStateOf(prefManager.myPrefs.omniEnableSwipeGestures)
                                     }
                                     PlayerSettingsToggleItem(
-                                        title = "Volume & Brightness Gestures",
-                                        subtitle = "Swipe vertically on player screen to adjust levels",
+                                        title = "Swipe Gestures",
+                                        subtitle = "Swipe vertically for volume and brightness",
                                         icon = Icons.Default.Swipe,
                                         checked = checked,
                                         onCheckedChange = {
@@ -538,8 +541,8 @@ fun OmniPlayerSettingsDialog(
                                         mutableStateOf(prefManager.myPrefs.omniEnableDoubleTapSeek)
                                     }
                                     PlayerSettingsToggleItem(
-                                        title = "Double-tap to Seek",
-                                        subtitle = "Double tap left or right side of video to seek",
+                                        title = "Double-Tap Seek",
+                                        subtitle = "Double-tap left or right to seek catch-up video",
                                         icon = Icons.Default.FastForward,
                                         checked = checked,
                                         onCheckedChange = {
@@ -556,7 +559,7 @@ fun OmniPlayerSettingsDialog(
                                     }
                                     PlayerSettingsToggleItem(
                                         title = "UI Animations",
-                                        subtitle = "Smooth transition and list layout animations",
+                                        subtitle = "Enable transition and layout animations",
                                         icon = Icons.Default.Animation,
                                         checked = checked,
                                         onCheckedChange = {
@@ -572,8 +575,8 @@ fun OmniPlayerSettingsDialog(
                                         mutableStateOf(prefManager.myPrefs.omniEnableSidebarDpad)
                                     }
                                     PlayerSettingsToggleItem(
-                                        title = "Sidebar DPAD Navigation",
-                                        subtitle = "Open category sidebar when pressing DPAD Left on leftmost channels",
+                                        title = "D-Pad Sidebar",
+                                        subtitle = "Press Left on edge channels to open categories",
                                         icon = Icons.Default.VerticalSplit,
                                         checked = checked,
                                         onCheckedChange = {
@@ -589,13 +592,30 @@ fun OmniPlayerSettingsDialog(
                                         mutableStateOf(prefManager.myPrefs.omniDirectExit)
                                     }
                                     PlayerSettingsToggleItem(
-                                        title = "Direct Exit App",
-                                        subtitle = "Press back in Omni UI to exit app via confirmation dialog on Home",
+                                        title = "Direct Exit",
+                                        subtitle = "Prompt to exit app when pressing Back",
                                         icon = Icons.AutoMirrored.Filled.ExitToApp,
                                         checked = checked,
                                         onCheckedChange = {
                                             checked = it
                                             prefManager.myPrefs.omniDirectExit = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.omniUseOfficialLogos) {
+                                        mutableStateOf(prefManager.myPrefs.omniUseOfficialLogos)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Official Server Logos",
+                                        subtitle = "Use official Jio CDN logos with local fallback",
+                                        icon = Icons.Default.Image,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.omniUseOfficialLogos = it
                                             prefManager.savePreferences()
                                             onSettingsChanged()
                                         }
@@ -609,8 +629,8 @@ fun OmniPlayerSettingsDialog(
                                         mutableStateOf(prefManager.myPrefs.omniAutoStartAppOnBoot)
                                     }
                                     PlayerSettingsToggleItem(
-                                        title = "Autostart on Boot",
-                                        subtitle = "Launch application when Android system finishes booting",
+                                        title = "Launch on Boot",
+                                        subtitle = "Start app automatically when device boots",
                                         icon = Icons.Default.PowerSettingsNew,
                                         checked = checked,
                                         onCheckedChange = {
@@ -624,7 +644,7 @@ fun OmniPlayerSettingsDialog(
                                 item {
                                     PlayerSettingsRowItem(
                                         title = "App Logs",
-                                        subtitle = "View and export application runtime logs",
+                                        subtitle = "View or copy diagnostic logs",
                                         icon = Icons.Default.BugReport,
                                         onClick = {
                                             onDismiss()
@@ -646,7 +666,7 @@ fun OmniPlayerSettingsDialog(
         val currentLabel = qualityOptions.firstOrNull { it.second == currentH }?.first ?: "Auto"
 
         OmniFilterDialog(
-            title = "Default Video Quality Limit",
+            title = "Max Video Quality",
             options = qualityOptions.map { it.first },
             selectedOptions = setOf(currentLabel),
             singleSelect = true,
@@ -695,7 +715,7 @@ fun OmniPlayerSettingsDialog(
                             Icon(Icons.Default.Language, contentDescription = null, tint = Color.Cyan)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Preferred Audio Language",
+                                text = "Audio Language",
                                 color = Color.Cyan,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
@@ -706,7 +726,7 @@ fun OmniPlayerSettingsDialog(
 
                         // Required Disclaimer
                         Text(
-                            text = "Note: If preferred audio language is not available for a stream, default audio will be used.",
+                            text = "Falls back to the stream's default track if unavailable.",
                             color = Color.Yellow.copy(alpha = 0.85f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
@@ -795,7 +815,7 @@ fun OmniPlayerSettingsDialog(
         val currentLabel = columnOptions.firstOrNull { it.second == currentCols }?.first ?: "Auto"
 
         OmniFilterDialog(
-            title = "Grid Column Count",
+            title = "Grid Columns",
             options = columnOptions.map { it.first },
             selectedOptions = setOf(currentLabel),
             singleSelect = true,
@@ -818,7 +838,7 @@ fun OmniPlayerSettingsDialog(
         val currentLabel = rowOptions.firstOrNull { it.second == currentRows }?.first ?: "1 Row"
 
         OmniFilterDialog(
-            title = "Category Grid Rows Count",
+            title = "Rows per Category",
             options = rowOptions.map { it.first },
             selectedOptions = setOf(currentLabel),
             singleSelect = true,
@@ -874,21 +894,20 @@ fun OmniPlayerSettingsDialog(
 
     // Sub-dialog: Auto-Open Server Picker
     if (showAutoOpenServerPicker) {
-        val serverNames = remember(availableServers) { listOf("None") + availableServers.map { it.name } }
-        val currentAutoServer = currentAutoOpenServer
-        val initialSelected = if (serverNames.contains(currentAutoServer)) currentAutoServer else "None"
+        val serverNames = listOf("JioTV Go", "Favorites")
+        val currentAutoServer = if (currentAutoOpenServer.equals("Favorites", ignoreCase = true) || currentAutoOpenServer == "favorite://omni") "Favorites" else "JioTV Go"
 
         OmniFilterDialog(
-            title = "Auto Open Server",
+            title = "Default Server",
             options = serverNames,
-            selectedOptions = setOf(initialSelected),
+            selectedOptions = setOf(currentAutoServer),
             singleSelect = true,
             onDismiss = { showAutoOpenServerPicker = false },
             onConfirm = { selection ->
-                val chosen = selection.firstOrNull() ?: "None"
-                val chosenVal = if (chosen == "None") null else chosen
+                val chosen = selection.firstOrNull() ?: "JioTV Go"
+                val chosenVal = if (chosen.equals("Favorites", ignoreCase = true)) "Favorites" else "JioTV Go"
                 prefManager.myPrefs.omniAutoOpenServer = chosenVal
-                currentAutoOpenServer = chosenVal ?: "Jio"
+                currentAutoOpenServer = chosenVal
                 prefManager.savePreferences()
                 onSettingsChanged()
                 showAutoOpenServerPicker = false
@@ -1090,13 +1109,13 @@ private fun RearrangeCategoriesDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Rearrange Categories",
+                                text = "Category Order",
                                 color = Color.Cyan,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = "Applies only to Horizontal Category Grid",
+                                text = "Applies to horizontal row layout only",
                                 color = Color.White.copy(alpha = 0.6f),
                                 fontSize = 11.sp
                             )
@@ -1117,7 +1136,7 @@ private fun RearrangeCategoriesDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No categories available yet.",
+                                text = "No categories available.",
                                 color = Color.White.copy(alpha = 0.6f),
                                 fontSize = 13.sp
                             )
