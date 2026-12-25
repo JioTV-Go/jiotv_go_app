@@ -81,6 +81,7 @@ import com.skylake.skytv.jgorunner.activities.WebPlayerActivity
 import com.skylake.skytv.jgorunner.data.OmniRepository
 import com.skylake.skytv.jgorunner.data.SkySharedPref
 import com.skylake.skytv.jgorunner.data.OmniFavoritesStore
+import com.skylake.skytv.jgorunner.data.OmniHomeRows
 import com.skylake.skytv.jgorunner.ui.tvhome.OmniChannel
 import com.skylake.skytv.jgorunner.ui.tvhome.EpgProgram
 import com.skylake.skytv.jgorunner.ui.tvhome.EpgResponse
@@ -298,6 +299,8 @@ fun OmniMainScreen(context: Context, onNavigate: (String) -> Unit) {
     var showPlayerSettingsDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
     var favoriteRefreshTick by remember { mutableIntStateOf(0) }
+    // UI-only refresh for favorite badges/rows; does not trigger a channel re-fetch
+    var favoritesVersion by remember { mutableIntStateOf(0) }
     val favoritesStore = remember { OmniFavoritesStore(prefManager) }
     var gridColumnCount by remember(settingsUpdateTrigger) { mutableIntStateOf(prefManager.myPrefs.omniGridColumnCount ?: 0) }
     var useHorizontalGrid by remember(settingsUpdateTrigger) { mutableStateOf(prefManager.myPrefs.omniUseHorizontalGrid) }
