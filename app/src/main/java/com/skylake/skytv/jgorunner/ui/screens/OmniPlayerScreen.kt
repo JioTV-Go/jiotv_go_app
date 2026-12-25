@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.widget.Toast
@@ -105,6 +106,10 @@ import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import java.io.IOException
 import java.net.InetAddress
 import java.util.Calendar
 import java.util.UUID
@@ -112,6 +117,28 @@ import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val OMNI_TAG = "OmniPlayerScreen"
+private const val OMNI_DEBUG_LOGS = true // Set to false to disable all player Log.d output
+private const val OMNI_PERF_TAG = "OmniPerf"
+
+private object OmniPerf {
+    @Volatile var zapId: Int = 0
+    @Volatile var zapStartMs: Long = 0L
+
+    fun startZap(index: Int, name: String?, reason: String) {
+        if (!OMNI_DEBUG_LOGS) return
+        zapId++
+        zapStartMs = SystemClock.elapsedRealtime()
+        Log.d(OMNI_PERF_TAG, "==================================================")
+        Log.d(OMNI_PERF_TAG, "[Zap#$zapId][+0ms] START ($reason) -> idx=$index name='$name'")
+    }
+
+    fun d(msg: String) {
+        if (!OMNI_DEBUG_LOGS) return
+        val elapsed = if (zapStartMs == 0L) 0L else SystemClock.elapsedRealtime() - zapStartMs
+        Log.d(OMNI_PERF_TAG, "[Zap#$zapId][+${elapsed}ms] $msg")
+    }
+}
+
 private const val CONTROLS_IDLE_TIMEOUT_MS = 5000L
 
 
@@ -131,12 +158,20 @@ private class TaggedCallFactory(
     }
 
     fun cancelActiveStreamCalls() {
+        var cancelled = 0
         for (call in client.dispatcher.queuedCalls()) {
-            if (call.request().tag(String::class.java) == PLAYER_CALL_TAG) call.cancel()
+            if (call.request().tag(String::class.java) == PLAYER_CALL_TAG) {
+                call.cancel()
+                cancelled++
+            }
         }
         for (call in client.dispatcher.runningCalls()) {
-            if (call.request().tag(String::class.java) == PLAYER_CALL_TAG) call.cancel()
+            if (call.request().tag(String::class.java) == PLAYER_CALL_TAG) {
+                call.cancel()
+                cancelled++
+            }
         }
+        if (cancelled > 0) OmniPerf.d("HTTP cancelActiveStreamCalls -> cancelled=$cancelled")
     }
 }
 
@@ -150,7 +185,11 @@ private class DynamicMediaDrmCallback : MediaDrmCallback {
         request: ExoMediaDrm.ProvisionRequest
     ): ByteArray {
         val active = delegate ?: throw IllegalStateException("No active DRM callback")
-        return active.executeProvisionRequest(uuid, request)
+        val t0 = SystemClock.elapsedRealtime()
+        OmniPerf.d("DRM provision START -> ${request.defaultUrl}")
+        val res = active.executeProvisionRequest(uuid, request)
+        OmniPerf.d("DRM provision DONE in ${SystemClock.elapsedRealtime() - t0}ms (${res.size} bytes)")
+        return res
     }
 
     override fun executeKeyRequest(
@@ -158,7 +197,11 @@ private class DynamicMediaDrmCallback : MediaDrmCallback {
         request: ExoMediaDrm.KeyRequest
     ): ByteArray {
         val active = delegate ?: throw IllegalStateException("No active DRM callback")
-        return active.executeKeyRequest(uuid, request)
+        val t0 = SystemClock.elapsedRealtime()
+        OmniPerf.d("DRM keyRequest START (${request.data.size} bytes)")
+        val res = active.executeKeyRequest(uuid, request)
+        OmniPerf.d("DRM keyRequest DONE in ${SystemClock.elapsedRealtime() - t0}ms (${res.size} bytes)")
+        return res
     }
 }
 
@@ -251,8 +294,14 @@ private fun buildOkHttpClient(context: Context): OkHttpClient {
             request = reqBuilder.build()
         }
 
+        val reqStartMs = SystemClock.elapsedRealtime()
+        val initialUrl = request.url.toString()
+
         var response = chain.proceed(request)
-        if (!response.isRedirect) return@addInterceptor response
+        if (!response.isRedirect) {
+            OmniPerf.d("HTTP ${response.code} (${SystemClock.elapsedRealtime() - reqStartMs}ms) -> $initialUrl")
+            return@addInterceptor response
+        }
 
         val referer = request.header("Referer")
         val origin = request.header("Origin")
@@ -278,6 +327,7 @@ private fun buildOkHttpClient(context: Context): OkHttpClient {
             response = chain.proceed(request)
             tryCount++
         }
+        OmniPerf.d("HTTP ${response.code} after $tryCount redirects (${SystemClock.elapsedRealtime() - reqStartMs}ms) -> ${request.url}")
         response
     }
     return builder.build()
@@ -423,25 +473,9 @@ fun OmniPlayerScreen(
 
     var currentResizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
 
-    val drmCallbackRouter = remember { DynamicMediaDrmCallback() }
-    val sharedDrmSessionManager = remember {
-        DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID) { uuid ->
-                FrameworkMediaDrm.newInstance(uuid).apply {
-                    try {
-                        setPropertyString("securityLevel", "L3")
-                    } catch (_: Exception) {}
-                }
-            }
-            .setMultiSession(true)
-            .setSessionKeepaliveMs(60_000L)
-            .build(drmCallbackRouter)
-            .apply { prepare() }
-    }
-
     val bandwidthMeter = remember {
         DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(4_000_000L)
+            .setInitialBitrateEstimate(500_000L)
             .build()
     }
 
@@ -546,6 +580,100 @@ fun OmniPlayerScreen(
                     }
                 })
 
+                if (OMNI_DEBUG_LOGS) {
+                    addAnalyticsListener(object : AnalyticsListener {
+                        override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+                            val stateName = when (state) {
+                                Player.STATE_IDLE -> "IDLE"
+                                Player.STATE_BUFFERING -> "BUFFERING"
+                                Player.STATE_READY -> "READY"
+                                Player.STATE_ENDED -> "ENDED"
+                                else -> "UNKNOWN($state)"
+                            }
+                            OmniPerf.d("EXO state -> $stateName (playWhenReady=$playWhenReady)")
+                        }
+
+                        override fun onRenderedFirstFrame(
+                            eventTime: AnalyticsListener.EventTime,
+                            output: Any,
+                            renderTimeMs: Long
+                        ) {
+                            OmniPerf.d("EXO *** FIRST FRAME RENDERED (TTFF) ***")
+                        }
+
+                        override fun onVideoDecoderInitialized(
+                            eventTime: AnalyticsListener.EventTime,
+                            decoderName: String,
+                            initializedTimestampMs: Long,
+                            initializationDurationMs: Long
+                        ) {
+                            OmniPerf.d("EXO videoDecoder='$decoderName' init=${initializationDurationMs}ms")
+                        }
+
+                        override fun onAudioDecoderInitialized(
+                            eventTime: AnalyticsListener.EventTime,
+                            decoderName: String,
+                            initializedTimestampMs: Long,
+                            initializationDurationMs: Long
+                        ) {
+                            OmniPerf.d("EXO audioDecoder='$decoderName' init=${initializationDurationMs}ms")
+                        }
+
+                        override fun onDrmSessionAcquired(eventTime: AnalyticsListener.EventTime, state: Int) {
+                            OmniPerf.d("EXO DRM session acquired (state=$state)")
+                        }
+
+                        override fun onDrmKeysLoaded(eventTime: AnalyticsListener.EventTime) {
+                            OmniPerf.d("EXO DRM keys loaded")
+                        }
+
+                        override fun onDrmSessionManagerError(eventTime: AnalyticsListener.EventTime, error: Exception) {
+                            OmniPerf.d("EXO DRM error: ${error.message}")
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onLoadStarted(
+                            eventTime: AnalyticsListener.EventTime,
+                            loadEventInfo: LoadEventInfo,
+                            mediaLoadData: MediaLoadData
+                        ) {
+                            OmniPerf.d("EXO loadStart type=${dataTypeName(mediaLoadData.dataType)} uri=${loadEventInfo.uri}")
+                        }
+
+                        override fun onLoadCompleted(
+                            eventTime: AnalyticsListener.EventTime,
+                            loadEventInfo: LoadEventInfo,
+                            mediaLoadData: MediaLoadData
+                        ) {
+                            OmniPerf.d(
+                                "EXO loadDone type=${dataTypeName(mediaLoadData.dataType)} " +
+                                "dur=${loadEventInfo.loadDurationMs}ms bytes=${loadEventInfo.bytesLoaded}"
+                            )
+                        }
+
+                        override fun onLoadError(
+                            eventTime: AnalyticsListener.EventTime,
+                            loadEventInfo: LoadEventInfo,
+                            mediaLoadData: MediaLoadData,
+                            error: IOException,
+                            wasCanceled: Boolean
+                        ) {
+                            OmniPerf.d(
+                                "EXO loadError type=${dataTypeName(mediaLoadData.dataType)} " +
+                                "canceled=$wasCanceled err=${error.message}"
+                            )
+                        }
+
+                        private fun dataTypeName(type: Int): String = when (type) {
+                            C.DATA_TYPE_MANIFEST -> "MANIFEST"
+                            C.DATA_TYPE_MEDIA -> "MEDIA"
+                            C.DATA_TYPE_MEDIA_INITIALIZATION -> "INIT_SEG"
+                            C.DATA_TYPE_DRM -> "DRM"
+                            else -> "TYPE_$type"
+                        }
+                    })
+                }
+
                 val prefAudioLang = preferenceManager.myPrefs.omniPreferredAudioLanguage
                 if (!prefAudioLang.isNullOrBlank() && !prefAudioLang.equals("Auto", ignoreCase = true)) {
                     val langCode = when (prefAudioLang.lowercase()) {
@@ -576,7 +704,6 @@ fun OmniPlayerScreen(
         onDispose {
             streamCallFactory.cancelActiveStreamCalls()
             exoPlayer.release()
-            sharedDrmSessionManager.release()
         }
     }
 
@@ -597,6 +724,12 @@ fun OmniPlayerScreen(
 
     LaunchedEffect(currentIndex, useDrm, playbackTrigger) {
         val ch = activeList.getOrNull(currentIndex) ?: return@LaunchedEffect
+        OmniPerf.startZap(
+            index = currentIndex,
+            name = ch.name,
+            reason = if (!hasLoadedInitialChannel) "INITIAL_PLAY" else "ZAP/RELOAD (useDrm=$useDrm, trig=$playbackTrigger)"
+        )
+
         activeChannel = ch
         playerError = null
         isBuffering = true
@@ -604,11 +737,10 @@ fun OmniPlayerScreen(
         if (isTv) flashHud() else openController()
 
         if (hasLoadedInitialChannel) {
-            delay(220L)
+            OmniPerf.d("Debounce delay 80ms...")
+            delay(80L)
         }
         hasLoadedInitialChannel = true
-
-        streamCallFactory.cancelActiveStreamCalls()
 
         try {
             val normalizedHeaders = LinkedHashMap<String, String>(4).apply {
@@ -674,6 +806,8 @@ fun OmniPlayerScreen(
                 playbackUrl = if (query.isNotEmpty()) "$base/live/$id.m3u8?$query" else "$base/live/$id.m3u8"
             }
 
+            OmniPerf.d("Resolved type=$streamType url=$playbackUrl license=$resolvedLicenseUrl")
+
             val mediaItemBuilder = MediaItem.Builder()
                 .setUri(playbackUrl.toUri())
                 .setMediaId(ch.id ?: playbackUrl)
@@ -700,17 +834,32 @@ fun OmniPlayerScreen(
 
             val mediaSource = when (streamType) {
                 OmniStreamType.DASH_WIDEVINE -> {
-                    if (!resolvedLicenseUrl.isNullOrBlank()) {
-                        drmCallbackRouter.delegate = OmniMediaDrmCallback(
-                            resolvedLicenseUrl!!,
-                            normalizedHeaders,
-                            okHttpClient
-                        )
-                    }
-                    DashMediaSource.Factory(httpFactory)
-                        .setDrmSessionManagerProvider { sharedDrmSessionManager }
+                    val dashFactory = DashMediaSource.Factory(httpFactory)
                         .setLoadErrorHandlingPolicy(fastErrorPolicy)
-                        .createMediaSource(mediaItem)
+
+                    if (!resolvedLicenseUrl.isNullOrBlank()) {
+                        val drmCallback = DynamicMediaDrmCallback().apply {
+                            delegate = OmniMediaDrmCallback(
+                                resolvedLicenseUrl!!,
+                                normalizedHeaders,
+                                okHttpClient
+                            )
+                        }
+                        val channelDrmManager = DefaultDrmSessionManager.Builder()
+                            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID) { uuid ->
+                                FrameworkMediaDrm.newInstance(uuid).apply {
+                                    try {
+                                        setPropertyString("securityLevel", "L3")
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                            .setMultiSession(false)
+                            .build(drmCallback)
+
+                        dashFactory.setDrmSessionManagerProvider { channelDrmManager }
+                    }
+
+                    dashFactory.createMediaSource(mediaItem)
                 }
 
                 OmniStreamType.HLS_PLAIN -> {
@@ -721,12 +870,17 @@ fun OmniPlayerScreen(
                 }
             }
 
+            OmniPerf.d("Calling exoPlayer.setMediaSource() (currentState=${exoPlayer.playbackState})")
             exoPlayer.setMediaSource(mediaSource, true)
+            streamCallFactory.cancelActiveStreamCalls()
             if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                OmniPerf.d("Calling exoPlayer.prepare()")
                 exoPlayer.prepare()
             }
             exoPlayer.playWhenReady = true
+            OmniPerf.d("setMediaSource/prepare submitted")
         } catch (e: Exception) {
+            OmniPerf.d("EXCEPTION in prepare: ${e.message}")
             isBuffering = false
             Log.e(OMNI_TAG, "Failed to prepare playback", e)
             LogCollector.logError("OmniPlayer: Failed to prepare playback for ${activeChannel?.name}", e)
