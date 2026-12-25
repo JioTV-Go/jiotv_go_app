@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,7 +28,8 @@ import com.skylake.skytv.jgorunner.utils.LogCollector
 
 class OmniPlayerActivity : ComponentActivity() {
     private var initialIndex by mutableIntStateOf(0)
-    private var channelList: List<OmniChannel> = emptyList()
+    private var intentTrigger by mutableIntStateOf(0)
+    private var channelList by mutableStateOf<List<OmniChannel>>(emptyList())
     private val prefManager by lazy { SkySharedPref.getInstance(this) }
     private val displayManager by lazy { getSystemService(Context.DISPLAY_SERVICE) as DisplayManager }
 
@@ -55,8 +57,13 @@ class OmniPlayerActivity : ComponentActivity() {
         LogCollector.log("OmniPlayerActivity: onCreate with ${channelList.size} channels, target index: $initialIndex")
         applyImmersive()
         setContent {
-            JGOTheme(themeOverride = prefManager.myPrefs.darkMODE) {
-                OmniPlayerScreen(preferenceManager = prefManager, channelList = channelList, initialIndex = initialIndex)
+            JGOTheme(themeMode = 1) { // 1 = Always Dark Mode
+                OmniPlayerScreen(
+                    preferenceManager = prefManager,
+                    channelList = channelList,
+                    initialIndex = initialIndex,
+                    intentTrigger = intentTrigger
+                )
             }
         }
 
@@ -71,7 +78,10 @@ class OmniPlayerActivity : ComponentActivity() {
                 runOnUiThread {
                     if (isInPictureInPictureMode) {
                         try {
-                            moveTaskToBack(false)
+                            val intent = Intent(this@OmniPlayerActivity, OmniPlayerActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            }
+                            startActivity(intent)
                         } catch (_: Exception) {}
                     }
                 }
@@ -87,6 +97,16 @@ class OmniPlayerActivity : ComponentActivity() {
                 }
             }
         )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        channelList = com.skylake.skytv.jgorunner.data.OmniDataManager.currentChannelList
+        val newIndex = intent.getIntExtra("channel_index", 0).coerceIn(0, maxOf(0, channelList.size - 1))
+        LogCollector.log("OmniPlayerActivity: onNewIntent target index: $newIndex")
+        initialIndex = newIndex
+        intentTrigger++
     }
 
     override fun onUserLeaveHint() {
@@ -109,19 +129,6 @@ class OmniPlayerActivity : ComponentActivity() {
 
         if (isInPictureInPictureMode) {
             if (prefManager.myPrefs.enablePip && !DeviceUtils.isTvDevice(this)) pipController.updatePipActionsIfAllowed()
-        } else {
-            if (prefManager.myPrefs.enablePip && !DeviceUtils.isTvDevice(this)) {
-                window.decorView.postDelayed({
-                    if (!this@OmniPlayerActivity.hasWindowFocus()) {
-                        PlayerCommandBus.requestStopPlayback()
-                        try {
-                            finishAndRemoveTask()
-                        } catch (_: Exception) {
-                            finish()
-                        }
-                    }
-                }, 120)
-            }
         }
     }
 
@@ -133,6 +140,12 @@ class OmniPlayerActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             super.onBackPressed()
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        PlayerCommandBus.setOnStateChanged(null)
+        PlayerCommandBus.setPipRequestHandlers(openApp = {}, closePip = {})
     }
 
     override fun onStart() {

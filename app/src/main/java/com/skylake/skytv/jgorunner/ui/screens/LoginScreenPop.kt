@@ -72,6 +72,7 @@ import com.skylake.skytv.jgorunner.data.SkySharedPref
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import com.skylake.skytv.jgorunner.utils.applyTrustAllSslIfHttps
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -111,7 +112,8 @@ private fun LoginDialogContent(
     val preferenceManager = SkySharedPref.getInstance(context)
     val scrollState = rememberScrollState()
     val localPORT by remember { mutableIntStateOf(preferenceManager.myPrefs.jtvGoServerPort) }
-    val basefinURL = "http://localhost:$localPORT"
+//    val basefinURL = "http://localhost:$localPORT"
+    val basefinURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPORT"
 
     val glowColors = remember {
         listOf(
@@ -435,6 +437,7 @@ private fun sendOtp(context: Context, phoneNumber: String, baseURL: String, onMe
             try {
                 val url = URL("$baseURL/login/sendOTP")
                 val connection = url.openConnection() as HttpURLConnection
+                connection.applyTrustAllSslIfHttps()
                 connection.requestMethod = "POST"
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.doOutput = true
@@ -498,6 +501,7 @@ private fun verifyOtp(context: Context, phoneNumber: String, otpCode: String, ba
             try {
                 val url = URL("$baseURL/login/verifyOTP")
                 val connection = url.openConnection() as HttpURLConnection
+                connection.applyTrustAllSslIfHttps()
                 connection.requestMethod = "POST"
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.doOutput = true
@@ -568,6 +572,7 @@ private fun login(context: Context, phoneNumber: String, password: String, baseU
             try {
                 val url = URL("$baseURL/login")
                 val conn = url.openConnection() as HttpURLConnection
+                conn.applyTrustAllSslIfHttps()
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; utf-8")
                 conn.setRequestProperty("Accept", "application/json")
@@ -627,6 +632,7 @@ private fun isUrlAvailable(url: String, onResult: (Boolean) -> Unit) {
     executorService.execute {
         try {
             val connection = URL(url).openConnection() as HttpURLConnection
+            connection.applyTrustAllSslIfHttps()
             connection.requestMethod = "HEAD"
             connection.connectTimeout = 5000
             connection.readTimeout = 5000

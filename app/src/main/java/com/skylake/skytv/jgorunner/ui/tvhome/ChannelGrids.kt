@@ -162,7 +162,7 @@ fun ChannelGridMain(
                     Box(modifier = Modifier.fillMaxSize()) {
                         Column {
                             GlideImage(
-                                model = "$basefinURL/jtvimage/${channel.logoUrl}",
+                                model = if (channel.logoUrl.startsWith("http", ignoreCase = true)) channel.logoUrl else "$basefinURL/jtvimage/${channel.logoUrl}",
                                 contentDescription = channel.channel_name,
                                 modifier = Modifier.fillMaxWidth().height(80.dp),
                                 contentScale = ContentScale.Fit
@@ -231,7 +231,8 @@ fun OmniChannelGrid(
     preferenceManager: SkySharedPref,
     onCatchupClick: (Channel) -> Unit = {}
 ) {
-    val basefinURL = "http://localhost:$localPORT"
+//    val basefinURL = "http://localhost:$localPORT"
+    val basefinURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPORT"
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 140.dp),
         contentPadding = PaddingValues(16.dp),

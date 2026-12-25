@@ -16,7 +16,7 @@ object Helper {
     private const val EXPERT_MODE = 1
 
     fun setEasyMode(context: Context) {
-        val preferenceManager = SkySharedPref(context)
+        val preferenceManager = SkySharedPref.getInstance(context)
         Toast.makeText(context, "Setting operation mode to SIMPLE", Toast.LENGTH_SHORT).show()
         Toast.makeText(context, "Restart JTV-Go App", Toast.LENGTH_LONG).show()
         Log.d(TAG, "Setting operation mode to SIMPLE")
@@ -24,7 +24,8 @@ object Helper {
         preferenceManager.myPrefs.autoStartServer = true
         preferenceManager.myPrefs.loginChk = true
         preferenceManager.myPrefs.jtvGoServerPort = 5350
-        preferenceManager.myPrefs.iptvAppPackageName = "tvzone"
+        preferenceManager.myPrefs.operationUI = 0
+        preferenceManager.myPrefs.iptvAppPackageName = "omni"
         preferenceManager.myPrefs.operationMODE = EASY_MODE
         //        preferenceManager.myPrefs.startTvAutomatically = true
 
@@ -34,12 +35,37 @@ object Helper {
     }
 
     fun setExpertMode(context: Context) {
-        val preferenceManager = SkySharedPref(context)
+        val preferenceManager = SkySharedPref.getInstance(context)
         Toast.makeText(context, "Setting operation mode to EXPERT", Toast.LENGTH_SHORT).show()
         Log.d(TAG, "Setting operation mode to EXPERT")
 
         preferenceManager.myPrefs.iptvAppPackageName = ""
+        preferenceManager.myPrefs.operationUI = -1
         preferenceManager.myPrefs.operationMODE = EXPERT_MODE
+        preferenceManager.savePreferences()
+    }
+
+    fun setUI0Mode(context: Context) {
+        val preferenceManager = SkySharedPref.getInstance(context)
+        Toast.makeText(context, "Setting operation UI to Omni UI", Toast.LENGTH_SHORT).show()
+        Log.d(TAG, "Setting operation UI to Omni UI")
+
+        preferenceManager.myPrefs.autoStartServer = true
+        preferenceManager.myPrefs.loginChk = true
+        preferenceManager.myPrefs.iptvAppPackageName = "omni"
+        preferenceManager.myPrefs.operationUI = 0
+        preferenceManager.myPrefs.operationMODE = EASY_MODE
+        preferenceManager.savePreferences()
+    }
+
+    fun setUI1Mode(context: Context) {
+        val preferenceManager = SkySharedPref.getInstance(context)
+        Toast.makeText(context, "Setting operation UI to Legacy TV UI", Toast.LENGTH_SHORT).show()
+        Log.d(TAG, "Setting operation UI to Legacy TV UI")
+
+        preferenceManager.myPrefs.iptvAppPackageName = "tvzone"
+        preferenceManager.myPrefs.operationUI = 1
+        preferenceManager.myPrefs.operationMODE = EASY_MODE
         preferenceManager.savePreferences()
     }
 

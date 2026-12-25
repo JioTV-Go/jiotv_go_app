@@ -49,7 +49,7 @@ class ExoPlayJet : ComponentActivity() {
         applyImmersive(this)
 
         setContent {
-            JGOTheme(themeOverride = prefManager.myPrefs.darkMODE) {
+            JGOTheme(themeMode = prefManager.myPrefs.themeMode) {
                 ExoPlayJetScreen(
                     preferenceManager = prefManager,
                     videoUrl = videoUrlState,
@@ -83,9 +83,11 @@ class ExoPlayJet : ComponentActivity() {
                 runOnUiThread {
                     if (isInPictureInPictureMode) {
                         try {
-                            moveTaskToBack(false)
-                        } catch (_: Exception) {
-                        }
+                            val intent = Intent(this@ExoPlayJet, ExoPlayJet::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            }
+                            startActivity(intent)
+                        } catch (_: Exception) {}
                     }
                 }
             },
@@ -109,9 +111,6 @@ class ExoPlayJet : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
 
-        val wasInPip =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInPictureInPictureMode else false
-
         val list: ArrayList<ChannelInfo>? =
             androidx.core.content.IntentCompat.getParcelableArrayListExtra(
                 intent,
@@ -121,16 +120,14 @@ class ExoPlayJet : ComponentActivity() {
         val idx = intent.getIntExtra("current_channel_index", -1)
         val urlFromIntent = intent.getStringExtra("video_url")
 
-        if (wasInPip) {
-            applyIntent(intent)
-            if (!list.isNullOrEmpty() && idx in list.indices) {
-                PlayerCommandBus.requestSwitch(index = idx)
-            } else if (!urlFromIntent.isNullOrEmpty()) {
-                PlayerCommandBus.requestSwitch(url = urlFromIntent)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) pipController.updatePipActionsIfAllowed()
-        } else {
-            applyIntent(intent)
+        applyIntent(intent)
+        if (!list.isNullOrEmpty() && idx in list.indices) {
+            PlayerCommandBus.requestSwitch(index = idx)
+        } else if (!urlFromIntent.isNullOrEmpty()) {
+            PlayerCommandBus.requestSwitch(url = urlFromIntent)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+            pipController.updatePipActionsIfAllowed()
         }
     }
 
@@ -140,9 +137,10 @@ class ExoPlayJet : ComponentActivity() {
         channelListState = parsed.channelList
         currentChannelIndexState = parsed.currentChannelIndex
 
+        val isHttps = prefManager.myPrefs.isHTTPS
         if (!parsed.channelList.isNullOrEmpty() && parsed.currentChannelIndex in parsed.channelList.indices) {
             val cur = parsed.channelList[parsed.currentChannelIndex]
-            videoUrlState = cur.videoUrl ?: videoUrlState
+            videoUrlState = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(cur.videoUrl ?: videoUrlState, isHttps)
             logoUrlState = cur.logoUrl ?: logoUrlState
             channelNameState = cur.channelName ?: channelNameState
             Log.d(
@@ -150,8 +148,8 @@ class ExoPlayJet : ComponentActivity() {
                 "Loaded channel from list: $channelNameState at index $currentChannelIndexState"
             )
         } else {
-            videoUrlState = parsed.videoUrl ?: videoUrlState
-            keyUrlState = parsed.keyUrl ?: keyUrlState
+            videoUrlState = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(parsed.videoUrl ?: videoUrlState, isHttps)
+            keyUrlState = com.skylake.skytv.jgorunner.utils.ensureCorrectScheme(parsed.keyUrl ?: keyUrlState, isHttps)
             logoUrlState = parsed.logoUrl ?: logoUrlState
             channelNameState = parsed.channelName ?: channelNameState
             Log.d(tag, "Loaded channel from direct intent extras: $channelNameState")
@@ -196,19 +194,6 @@ class ExoPlayJet : ComponentActivity() {
 
         if (isInPictureInPictureMode) {
             if (prefManager.myPrefs.enablePip && !DeviceUtils.isTvDevice(this)) pipController.updatePipActionsIfAllowed()
-        } else {
-            if (prefManager.myPrefs.enablePip && !DeviceUtils.isTvDevice(this)) {
-                window.decorView.postDelayed({
-                    if (!this@ExoPlayJet.hasWindowFocus()) {
-                        PlayerCommandBus.requestStopPlayback()
-                        try {
-                            finishAndRemoveTask()
-                        } catch (_: Exception) {
-                            finish()
-                        }
-                    }
-                }, 120)
-            }
         }
     }
 

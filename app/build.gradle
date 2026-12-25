@@ -79,7 +79,7 @@ android {
 dependencies {
     implementation libs.androidx.core.ktx
     implementation libs.androidx.lifecycle.runtime.ktx
-    implementation libs.kotlin.reflect
+    implementation libs.androidx.profileinstaller
     implementation libs.androidx.activity.compose
     implementation platform(libs.androidx.compose.bom)
     implementation libs.androidx.ui
@@ -93,6 +93,7 @@ dependencies {
 //----------------------------------------------------------
     implementation libs.androidx.media3.exoplayer
     implementation libs.androidx.media3.exoplayer.dash
+    implementation libs.androidx.media3.session
     implementation libs.androidx.media3.ui
     implementation libs.androidx.media3.exoplayer.hls
     implementation libs.androidx.media3.datasource
@@ -130,4 +131,7 @@ dependencies {
     implementation libs.confettikit
 //----------------------------------------------------------
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.78.1")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.78.1")
 }

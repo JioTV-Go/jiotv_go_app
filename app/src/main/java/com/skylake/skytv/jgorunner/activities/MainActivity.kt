@@ -43,6 +43,7 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import com.skylake.skytv.jgorunner.BuildConfig
 import com.skylake.skytv.jgorunner.activities.setup_wizard.SetupWizardActivity
 import com.skylake.skytv.jgorunner.core.checkServerStatus
@@ -50,6 +51,7 @@ import com.skylake.skytv.jgorunner.core.data.JTVConfigurationManager
 import com.skylake.skytv.jgorunner.core.execution.runBinary
 import com.skylake.skytv.jgorunner.core.execution.stopBinary
 import com.skylake.skytv.jgorunner.core.update.ApplicationUpdater
+import com.skylake.skytv.jgorunner.core.update.ApplicationUpdater.ENABLE_UPDATE_CHECK_IN_DEBUG
 import com.skylake.skytv.jgorunner.core.update.BinaryUpdater
 import com.skylake.skytv.jgorunner.core.update.DownloadModelNew
 import com.skylake.skytv.jgorunner.core.update.DownloadProgress
@@ -60,6 +62,7 @@ import com.skylake.skytv.jgorunner.services.BinaryService
 import com.skylake.skytv.jgorunner.services.player.LandingPage
 import com.skylake.skytv.jgorunner.ui.components.BottomNavigationBar
 import com.skylake.skytv.jgorunner.ui.components.CustPopup
+import com.skylake.skytv.jgorunner.ui.components.ExitAppDialog
 import com.skylake.skytv.jgorunner.ui.components.JTVModeSelectorPopup
 import com.skylake.skytv.jgorunner.ui.components.LoginPopup
 import com.skylake.skytv.jgorunner.ui.components.ProgressPopup
@@ -76,6 +79,12 @@ import com.skylake.skytv.jgorunner.ui.screens.SettingsScreen
 import com.skylake.skytv.jgorunner.ui.screens.ZoneScreen
 import com.skylake.skytv.jgorunner.ui.theme.JGOTheme
 import com.skylake.skytv.jgorunner.services.CastManager
+import com.skylake.skytv.jgorunner.ui.components.JTVUISelectorPopup
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.skylake.skytv.jgorunner.data.OmniFavoriteEntry
+import com.skylake.skytv.jgorunner.data.OmniFavoritesStore
+import com.skylake.skytv.jgorunner.ui.tvhome.Channel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -108,12 +117,13 @@ class MainActivity : FragmentActivity() {
     private var showLoginPopup by mutableStateOf(false)
     private var showLoginPopupD by mutableStateOf(false)
     private var isServerRunning by mutableStateOf(false)
-
+    var showOpUIDialog by  mutableStateOf(false)
     private var isGlowBox by mutableStateOf(false)
 
     private var showOverlayPermissionPopup by mutableStateOf(false)
 
     private var showRedirectPopup by mutableStateOf(false)
+    private var showExitAppDialog by mutableStateOf(false)
     private var shouldLaunchIPTV by mutableStateOf(false)
     private var countdownJob: Job? = null
 
@@ -122,21 +132,17 @@ class MainActivity : FragmentActivity() {
 
     private var showOperationDialog by mutableStateOf(false)
 
-    var isSwitchDarkMode by mutableStateOf(false)
+    var isSwitchDarkMode by mutableIntStateOf(1)
 
     override fun onStart() {
         super.onStart()
-        runOnceAfterAppUpgrade()
         preferenceManager = SkySharedPref.getInstance(this)
         BinaryUpdater.init(this)
 
-// DEL----------------------------------------------------------
-
-//        val intent = Intent(this, SetupWizardActivity::class.java)
-//        this.startActivity(intent)
-//        currentScreen = "Debug"
-
-// DEL----------------------------------------------------------
+        lifecycleScope.launch(Dispatchers.IO) {
+            runOnceAfterAppUpgrade()
+            JTVConfigurationManager.getInstance(applicationContext).saveJTVConfiguration()
+        }
 
         val appPackageName = preferenceManager.myPrefs.iptvAppPackageName
 
@@ -156,15 +162,12 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        if (preferenceManager.myPrefs.jtvGoBinaryVersion?.contains(
-                "develop",
-                ignoreCase = true
-            ) == true
-        ) {
-            preferenceManager.myPrefs.preRelease = true
-            preferenceManager.savePreferences()
-        } else {
-            preferenceManager.myPrefs.preRelease = false
+        val isDevVersion = preferenceManager.myPrefs.jtvGoBinaryVersion?.contains(
+            "develop",
+            ignoreCase = true
+        ) == true
+        if (preferenceManager.myPrefs.preRelease != isDevVersion) {
+            preferenceManager.myPrefs.preRelease = isDevVersion
             preferenceManager.savePreferences()
         }
 
@@ -188,7 +191,6 @@ class MainActivity : FragmentActivity() {
             preferenceManager.savePreferences()
         }
 
-        JTVConfigurationManager.getInstance(this).saveJTVConfiguration()
         isServerRunning = BinaryService.isRunning
 
         if (preferenceManager.myPrefs.setupPending &&
@@ -211,6 +213,17 @@ class MainActivity : FragmentActivity() {
             preferenceManager.savePreferences()
             finish()
             return
+        }
+
+        Log.d("nano", preferenceManager.myPrefs.operationUI.toString())
+
+        if (preferenceManager.myPrefs.operationMODE != 1) {
+            if (preferenceManager.myPrefs.operationUI != 0 &&
+                preferenceManager.myPrefs.operationUI != 1 &&
+                preferenceManager.myPrefs.operationUI != -1
+            ) {
+                showOpUIDialog = true
+            }
         }
 
         if (isServerRunning) {
@@ -253,7 +266,6 @@ class MainActivity : FragmentActivity() {
         if (currentVersion > lastVersion) {
             Log.d("App-JGX", "App updated")
 
-
             val backupPrefs = skySharedPref.myPrefs.copy()
 
             skySharedPref.clearPreferences()
@@ -283,46 +295,55 @@ class MainActivity : FragmentActivity() {
                 filterLX = backupPrefs.filterLX,
                 filterCX = backupPrefs.filterCX,
                 operationMODE = backupPrefs.operationMODE,
+                themeMode = backupPrefs.themeMode,
                 darkMODE = backupPrefs.darkMODE,
                 filterLI = backupPrefs.filterLI,
                 filterCI = backupPrefs.filterCI,
                 recentChannels = backupPrefs.recentChannels,
                 selectedScreenTV = backupPrefs.selectedScreenTV,
                 selectedRemoteNavTV = backupPrefs.selectedRemoteNavTV,
-
-                // Omni UI: keep user favorites and layout across app updates
                 omniFavoritesJson = backupPrefs.omniFavoritesJson,
-                omniAutoplayFirstChannel = backupPrefs.omniAutoplayFirstChannel,
-                omniAutoplayLastChannel = backupPrefs.omniAutoplayLastChannel,
-                omniEnableSwipeGestures = backupPrefs.omniEnableSwipeGestures,
-                omniEnableDoubleTapSeek = backupPrefs.omniEnableDoubleTapSeek,
-                omniAnimationEnabled = backupPrefs.omniAnimationEnabled,
-                omniQualityMaxHeight = backupPrefs.omniQualityMaxHeight,
-                omniSelectedCategories = backupPrefs.omniSelectedCategories,
-                omniSelectedLanguages = backupPrefs.omniSelectedLanguages,
-                omniAutoStartAppOnBoot = backupPrefs.omniAutoStartAppOnBoot,
-                omniAutoOpenServer = backupPrefs.omniAutoOpenServer,
-                omniGridColumnCount = backupPrefs.omniGridColumnCount,
-                omniLayoutMode = backupPrefs.omniLayoutMode,
-                omniHomeRowOrderJson = backupPrefs.omniHomeRowOrderJson,
-                omniHiddenRowsJson = backupPrefs.omniHiddenRowsJson,
-
-//                custURL = backupPrefs.custURL,
-//                channelListJson = backupPrefs.channelListJson,
-//                expDebug = backupPrefs.expDebug,
-//                lastSelectedCategoryExp = backupPrefs.lastSelectedCategoryExp,
-//                showPLAYLIST = backupPrefs.showPLAYLIST,
-
             )
             skySharedPref.savePreferences()
 
-//            skySharedPref.myPrefs = backupPrefs // for all
-//            skySharedPref.savePreferences()
+            migrateLegacyFavoritesIfNeeded(skySharedPref)
 
             prefs.edit {
                 putLong("last_version_code", currentVersion)
             }
+        }
+    }
 
+    private fun migrateLegacyFavoritesIfNeeded(pref: SkySharedPref) {
+        val omniStore = OmniFavoritesStore(pref)
+        val currentOmniFavs = omniStore.load()
+
+        if (currentOmniFavs.isNotEmpty()) {
+            Log.d("App-JGX", "Omni UI favorites already present (${currentOmniFavs.size} items), skipping migration.")
+            return
+        }
+
+        val appPrefs = getSharedPreferences("sky_jtv_prefs", MODE_PRIVATE)
+        val legacyJson = appPrefs.getString("favorites_json", null) ?: return
+
+        if (legacyJson.isBlank() || legacyJson == "[]") return
+
+        try {
+            val type = object : TypeToken<List<Channel>>() {}.type
+            val legacyFavs: List<Channel> = Gson().fromJson(legacyJson, type) ?: emptyList()
+
+            if (legacyFavs.isNotEmpty()) {
+                val migratedEntries = legacyFavs.map { channel ->
+                    OmniFavoriteEntry(
+                        name = channel.channel_name,
+                        url = channel.channel_url
+                    )
+                }
+                omniStore.save(migratedEntries)
+                Log.d("App-JGX", "Migrated ${migratedEntries.size} legacy TV UI favorites to Omni UI")
+            }
+        } catch (e: Exception) {
+            Log.e("App-JGX", "Failed to migrate legacy TV UI favorites", e)
         }
     }
 
@@ -343,7 +364,7 @@ class MainActivity : FragmentActivity() {
         requestNotificationPermissions()
         preferenceManager = SkySharedPref.getInstance(this)
 
-        isSwitchDarkMode = preferenceManager.myPrefs.darkMODE
+        isSwitchDarkMode = preferenceManager.myPrefs.themeMode
 
         isSwitchOnForAutoStartForeground = preferenceManager.myPrefs.autoStartOnBootForeground
         if (!checkOverlayPermission() && isSwitchOnForAutoStartForeground) {
@@ -392,15 +413,17 @@ class MainActivity : FragmentActivity() {
 
 //        CastManager.init(this)
 
-        val sharedPref = getSharedPreferences("channel_cache", MODE_PRIVATE)
-        try {
-            with(sharedPref.edit()) {
-                remove("channels_json")
-                apply()
-                Log.d("DIXf", "Cleared channel cache")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val sharedPref = getSharedPreferences("channel_cache", MODE_PRIVATE)
+            try {
+                with(sharedPref.edit()) {
+                    remove("channels_json")
+                    apply()
+                    Log.d("DIXf", "Cleared channel cache")
+                }
+            } catch (e: Exception) {
+                Log.e("DIXf", "Error message", e)
             }
-        } catch (e: Exception) {
-            Log.e("DIXf", "Error message", e)
         }
 
 
@@ -408,7 +431,7 @@ class MainActivity : FragmentActivity() {
         onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         setContent {
-            JGOTheme(themeOverride = isSwitchDarkMode) {
+            JGOTheme(themeMode = isSwitchDarkMode) {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     bottomBar = {
@@ -523,7 +546,11 @@ class MainActivity : FragmentActivity() {
                                 onNavigate = { title -> currentScreen = title })
 
                             "Runner" -> RunnerScreen(context = this@MainActivity)
-                            "Login" -> LoginScreen(context = this@MainActivity)
+                            "Login" -> LoginScreenPop(
+                                showDialog = true,
+                                onDismissRequest = { currentScreen = "Home" },
+                                context = this@MainActivity
+                            )
                             "Cast" -> CastScreen(context = this@MainActivity)
                             "Zone" -> ZoneScreen(
                                 context = this@MainActivity,
@@ -532,7 +559,12 @@ class MainActivity : FragmentActivity() {
                                 OmniMainScreen(
                                     context = this@MainActivity,
                                     onNavigate = { title ->
-                                        currentScreen = if (title == "back") "Home" else title
+                                        if (title == "HomeWithExitDialog") {
+                                            currentScreen = "Home"
+                                            showExitAppDialog = true
+                                        } else {
+                                            currentScreen = if (title == "back") "Home" else title
+                                        }
                                     }
                                 )
                             }
@@ -671,6 +703,30 @@ class MainActivity : FragmentActivity() {
                             context = this@MainActivity
                         )
 
+                        JTVUISelectorPopup(
+                            context = this@MainActivity,
+                            isVisible = showOpUIDialog,
+                            preferenceManager = preferenceManager,
+                            onModeSelected = {
+                                showOpUIDialog = false
+                            },
+                            onDismiss = {
+                                showOpUIDialog = false
+                            }
+                        )
+
+                        ExitAppDialog(
+                            isVisible = showExitAppDialog,
+                            countdownSeconds = 3,
+                            onCancel = {
+                                showExitAppDialog = false
+                            },
+                            onConfirmExit = {
+                                showExitAppDialog = false
+                                finish()
+                            }
+                        )
+
 
                     }
                 }
@@ -704,15 +760,15 @@ class MainActivity : FragmentActivity() {
                 }
 
                 "Runner" -> {
-                    currentScreen = "Debug"
+                    currentScreen = "Home"
                 }
 
                 "Login" -> {
-                    currentScreen = "Debug"
+                    currentScreen = "Home"
                 }
 
                 "Zone" -> {
-                    currentScreen = "Debug"
+                    currentScreen = "Home"
                 }
 
                 else -> {
@@ -732,6 +788,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun checkForUpdates(forceCheck: Boolean = false) {
+        if (BuildConfig.DEBUG && !ENABLE_UPDATE_CHECK_IN_DEBUG) {
+            if (!forceCheck) {
+                Log.d(TAG, "Update check on startup skipped in DEBUG build (ENABLE_UPDATE_CHECK_IN_DEBUG = false)")
+                return
+            }
+        }
+
         // Binary update check
         CoroutineScope(Dispatchers.IO).launch {
             val currentBinaryVersion = preferenceManager.myPrefs.jtvGoBinaryVersion
@@ -1018,14 +1081,18 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 },
-                onServerDown = {
+                onServerDown = { reason ->
                     CoroutineScope(Dispatchers.Main).launch {
                         isServerRunning = false
                         isGlowBox = false
+                        if (!reason.isNullOrBlank()) {
+                            outputText = reason
+                        }
                         Toast.makeText(this@MainActivity, "Server is down", Toast.LENGTH_SHORT)
                             .show()
                     }
                 },
+                isHTTPS = preferenceManager.myPrefs.isHTTPS
             )
         }
     }
@@ -1061,7 +1128,11 @@ class MainActivity : FragmentActivity() {
 
         // If not public, always return localhost URL
         if (!isPublic)
-            return "http://localhost:$savedPortNumber/playlist.m3u"
+            return if (preferenceManager.myPrefs.isHTTPS) {
+                "https://localhost:$savedPortNumber/playlist.m3u"
+            } else {
+                "http://localhost:$savedPortNumber/playlist.m3u"
+            }
 
         val activeNetwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             connectivityManager.activeNetwork
@@ -1088,13 +1159,21 @@ class MainActivity : FragmentActivity() {
                 val ipAddress = ipAddresses?.firstOrNull() // Get the first IPv4 address
 
                 if (ipAddress != null)
-                    return "http://$ipAddress:$savedPortNumber/playlist.m3u"
+                    return if (preferenceManager.myPrefs.isHTTPS) {
+                        "https://$ipAddress:$savedPortNumber/playlist.m3u"
+                    } else {
+                        "http://$ipAddress:$savedPortNumber/playlist.m3u"
+                    }
             }
 
             // Check if the network is mobile data
             if (networkCapabilities != null) {
                 if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                    return "http://localhost:$savedPortNumber/playlist.m3u"
+                    return if (preferenceManager.myPrefs.isHTTPS) {
+                        "https://localhost:$savedPortNumber/playlist.m3u"
+                    } else {
+                        "http://localhost:$savedPortNumber/playlist.m3u"
+                    }
                 }
             }
         }

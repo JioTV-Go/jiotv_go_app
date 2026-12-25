@@ -8,6 +8,7 @@ import java.io.File
 import java.io.InputStream
 
 object BinaryExecutor {
+
     private var binaryProcess: Process? = null
     private val outputBuilder = StringBuilder()
     private const val TAG = "BinaryExecutor"
@@ -32,8 +33,27 @@ object BinaryExecutor {
                 }
 
                 setBinaryExecutable(binaryFile)
+
+                val prefs = SkySharedPref.getInstance(context).myPrefs
+
+                /*
+                 * Generate/reuse the TLS certificate before
+                 * starting the JioTV-Go binary, only if isHTTPS is true.
+                 */
+                if (arguments.isNullOrEmpty() && prefs.isHTTPS) {
+                    val tlsFiles = TlsCertificateManager.getOrCreateCertificate(context)
+
+                    if (tlsFiles != null) {
+                        Log.i(TAG, "TLS enabled for ${tlsFiles.ipAddress}")
+                    } else {
+                        Log.w(TAG, "TLS certificate generation failed")
+                    }
+                }
+
                 val args = buildArgsList(context, arguments)
+
                 Log.d(TAG, "Executing binary: $args")
+
                 binaryProcess = Runtime.getRuntime().exec(
                     arrayOf(
                         "sh",
@@ -47,23 +67,18 @@ object BinaryExecutor {
                     binaryFile.parentFile
                 )
 
-                Thread(
-                    StreamGobbler(
-                        binaryProcess!!.inputStream,
-                        onOutput
-                    )
-                ).start()
-                Thread(
-                    ErrorStreamGobbler(
-                        binaryProcess!!.errorStream,
-                        onOutput
-                    )
-                ).start()
+                Thread(StreamGobbler(binaryProcess!!.inputStream, onOutput)).start()
+                Thread(ErrorStreamGobbler(binaryProcess!!.errorStream, onOutput)).start()
 
-                Log.d(TAG, "Binary started successfully with PID: ${getProcessId(binaryProcess!!)}")
+                Log.d(
+                    TAG,
+                    "Binary started successfully with PID: " + getProcessId(binaryProcess!!)
+                )
+
                 binaryProcess!!.waitFor()
+
             } catch (e: Exception) {
-                Log.e(TAG, "Error executing binary: ", e)
+                Log.e(TAG, "Error executing binary", e)
                 onError(
                     ExecutionError(
                         ExecutionError.ExecutionErrorType.BINARY_UNKNOWN_ERROR,
@@ -75,139 +90,148 @@ object BinaryExecutor {
         }.start()
     }
 
-    private fun setBinaryExecutable(binaryFile: File) {
-        if (binaryFile.exists()) {
-            val success = binaryFile.setExecutable(true, false)
-            // Intentionally ignore the result without further action
-            Log.d(TAG, "binaryPermissions: $success")
-        }
-    }
-
-//    private fun buildArgsListOld(
-//        context: Context,
-//        arguments: Array<String>?
-//    ): List<String> {
-//        if (!arguments.isNullOrEmpty()) {
-//            return arguments.toList()
-//        }
-//
-//        val port = SkySharedPref.getInstance(context).myPrefs.jtvGoServerPort
-//        val jtvConfigLocation = SkySharedPref.getInstance(context).myPrefs.jtvConfigLocation
-//
-//        val command = mutableListOf(
-//            "run",
-//        )
-//        if (port in 1..65535) {
-//            command.add("--port")
-//            command.add(port.toString())
-//        }
-//        if (!SkySharedPref.getInstance(context).myPrefs.serveLocal)
-//            command.add("--public")
-//
-//        command.add("--config")
-//        command.add("\"${jtvConfigLocation}\"")
-//
-//        return command
-//    }
-
     private fun buildArgsList(
         context: Context,
         arguments: Array<String>?
     ): List<String> {
+
+        /*
+         * If the caller explicitly supplied arguments,
+         * don't modify them.
+         */
         if (!arguments.isNullOrEmpty()) {
             return arguments.toList()
         }
 
-        val port = SkySharedPref.getInstance(context).myPrefs.jtvGoServerPort
-        val jtvConfigLocation = SkySharedPref.getInstance(context).myPrefs.jtvConfigLocation
+        val prefs = SkySharedPref.getInstance(context).myPrefs
+        val port = prefs.jtvGoServerPort
+        val jtvConfigLocation = prefs.jtvConfigLocation
 
-        val command = mutableListOf(
-            "--config",
-        )
+        val command = mutableListOf<String>()
 
-        command.add("\"${jtvConfigLocation}\"")
+        /*
+         * JioTV-Go config
+         */
+        command.add("--config")
+        command.add("\"$jtvConfigLocation\"")
 
+        /*
+         * Start server
+         */
         command.add("run")
 
+        /*
+         * Port
+         */
         if (port in 1..65535) {
             command.add("--port")
             command.add(port.toString())
         }
-        if (!SkySharedPref.getInstance(context).myPrefs.serveLocal)
+
+        /*
+         * Existing behavior:
+         * serveLocal == false -> expose server on LAN
+         */
+        if (!prefs.serveLocal) {
             command.add("--public")
+        }
+
+        /*
+         * TLS
+         * Apply only if isHTTPS preference is true
+         */
+        if (prefs.isHTTPS) {
+            val certFile = File(context.filesDir, "cert.pem")
+            val keyFile = File(context.filesDir, "key.pem")
+
+            if (certFile.exists() && keyFile.exists()) {
+                command.add("--tls")
+                command.add("--tls-cert")
+                command.add("\"${certFile.absolutePath}\"")
+                command.add("--tls-key")
+                command.add("\"${keyFile.absolutePath}\"")
+                Log.i(TAG, "TLS arguments added")
+            } else {
+                Log.w(TAG, "TLS certificate files not found")
+            }
+        }
 
         return command
+    }
+
+    private fun setBinaryExecutable(binaryFile: File) {
+        if (binaryFile.exists()) {
+            val success = binaryFile.setExecutable(true, false)
+            Log.d(TAG, "binaryPermissions: $success")
+        }
     }
 
     fun stopBinary() {
         if (binaryProcess != null) {
             try {
-                // Close all streams before killing the process
+                /*
+                 * Close streams before killing the process.
+                 */
                 closeProcessStreams(binaryProcess!!)
 
-                // Retrieve the process ID (PID)
                 val pid = getProcessId(binaryProcess!!)
+
                 if (pid != null) {
                     Log.i(TAG, "Killing process tree for PID: $pid")
-
-                    // Execute shell command to kill the entire process tree
                     killProcessTree(pid)
                 }
 
-                // First attempt to stop the process gracefully
+                /*
+                 * Graceful destroy
+                 */
                 binaryProcess!!.destroy()
-                Log.i(TAG + "JGX", "Process destroyed.")
+                Log.i(TAG, "Process destroyed.")
 
-                // If needed, escalate to forcibly destroying it
+                /*
+                 * Force destroy if supported.
+                 */
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     binaryProcess!!.destroyForcibly()
+                    Log.i(TAG, "Process forcibly destroyed.")
                 }
-                Log.i(TAG, "Process forcibly destroyed.")
+
             } catch (e: Exception) {
-                Log.e(TAG, "Error while stopping binary process: ", e)
+                Log.e(TAG, "Error while stopping binary process", e)
             } finally {
-                binaryProcess = null // Reset the process variable
+                binaryProcess = null
             }
         }
     }
 
-    // Helper method to retrieve the process ID (PID) via reflection
     private fun getProcessId(process: Process): String? {
-        try {
-            // Use reflection to access the PID field in the Process class
+        return try {
             val pidField = process.javaClass.getDeclaredField("pid")
             pidField.isAccessible = true
-            return pidField.getInt(process).toString()
+            pidField.getInt(process).toString()
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting process ID: ", e)
-            return null
+            Log.e(TAG, "Error getting process ID", e)
+            null
         }
     }
 
-    // Helper method to kill the process tree using a shell command
     private fun killProcessTree(pid: String) {
         try {
-            // Execute shell command to kill the process tree (including subprocesses)
-            val cmd = arrayOf(
-                "sh", "-c",
-                "pkill -P $pid"
-            )
+            val cmd = arrayOf("sh", "-c", "pkill -P $pid")
             val killProcess = Runtime.getRuntime().exec(cmd)
-            killProcess.waitFor() // Wait for the kill command to finish
+            killProcess.waitFor()
             Log.i(TAG, "Successfully killed process tree for PID: $pid")
         } catch (e: Exception) {
-            Log.e(TAG, "Error killing process tree: ", e)
+            Log.e(TAG, "Error killing process tree", e)
         }
     }
 
-    // Helper method to close process streams
     private fun closeProcessStreams(process: Process) {
         try {
             process.inputStream.close()
             process.outputStream.close()
             process.errorStream.close()
         } catch (e: Exception) {
-            Log.e(TAG, "Error closing process streams: ", e)
+            Log.e(TAG, "Error closing process streams", e)
         }
     }
 
@@ -219,14 +243,14 @@ object BinaryExecutor {
             try {
                 val buffer = ByteArray(1024)
                 var bytesRead: Int
-                while ((inputStream.read(buffer).also { bytesRead = it }) != -1) {
+                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
                     val output = String(buffer, 0, bytesRead)
                     outputBuilder.append(output).append("\n")
                     Log.d(TAG, "Process output: $output")
                     onOutput(output)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error reading binary output: ", e)
+                Log.e(TAG, "Error reading binary output", e)
             }
         }
     }
@@ -239,13 +263,13 @@ object BinaryExecutor {
             try {
                 val buffer = ByteArray(1024)
                 var bytesRead: Int
-                while ((errorStream.read(buffer).also { bytesRead = it }) != -1) {
+                while (errorStream.read(buffer).also { bytesRead = it } != -1) {
                     val output = String(buffer, 0, bytesRead)
                     Log.e(TAG, "Process error: $output")
                     onError(output)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error reading binary error output: ", e)
+                Log.e(TAG, "Error reading binary error output", e)
             }
         }
     }

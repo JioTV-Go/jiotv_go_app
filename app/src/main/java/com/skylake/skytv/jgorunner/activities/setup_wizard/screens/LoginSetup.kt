@@ -58,6 +58,7 @@ import com.skylake.skytv.jgorunner.services.BinaryService
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.File
+import com.skylake.skytv.jgorunner.utils.applyTrustAllSslIfHttps
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -105,7 +106,8 @@ fun LoginSetup(
     val focusRequesterPhone = remember { FocusRequester() }
     val focusRequesterOtp = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    val baseURL = "http://localhost:${preferenceManager.myPrefs.jtvGoServerPort}"
+//    val baseURL = "http://localhost:${preferenceManager.myPrefs.jtvGoServerPort}"
+    val baseURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:${preferenceManager.myPrefs.jtvGoServerPort}"
 
     var uiMessage by remember { mutableStateOf<String?>("Checking server status...") }
     var isServerRunning by remember { mutableStateOf(false) }
@@ -118,7 +120,7 @@ fun LoginSetup(
                 uiMessage = "Checking server status..."
                 firstRun = false
             }
-            checkServerStatus("$baseURL/play/143") { msg, running ->
+            checkServerStatus(baseURL) { msg, running ->
                 if (!stopUpdatingMessage || msg != "Server is running ✅") {
                     uiMessage = msg
                 }
@@ -424,6 +426,7 @@ private fun sendOtp(
         try {
             val url = URL("$baseURL/login/sendOTP")
             val conn = url.openConnection() as HttpURLConnection
+            conn.applyTrustAllSslIfHttps()
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
             conn.doOutput = true
@@ -468,6 +471,7 @@ private fun verifyOtpAndProceed(
         try {
             val url = URL("$baseURL/login/verifyOTP")
             val conn = url.openConnection() as HttpURLConnection
+            conn.applyTrustAllSslIfHttps()
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
             conn.doOutput = true
@@ -501,24 +505,37 @@ private fun verifyOtpAndProceed(
 }
 
 private fun checkServerStatus(
-    url: String,
+    baseURL: String,
     onMessageUpdate: (String, Boolean) -> Unit
 ) {
     Executors.newSingleThreadExecutor().execute {
         try {
-            val conn = URL(url).openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 3000
-            conn.readTimeout = 3000
+            val dashtimeUrl = "$baseURL/dashtime"
+            val connAlive = URL(dashtimeUrl).openConnection() as HttpURLConnection
+            connAlive.applyTrustAllSslIfHttps()
+            connAlive.requestMethod = "GET"
+            connAlive.connectTimeout = 1500
+            connAlive.readTimeout = 1500
 
-            val code = conn.responseCode
-            when (code) {
+            if (connAlive.responseCode != 200) {
+                onMessageUpdate("Server not running ❌", false)
+                return@execute
+            }
+
+            val playUrl = "$baseURL/live/mpd/143"
+            val connAuth = URL(playUrl).openConnection() as HttpURLConnection
+            connAuth.applyTrustAllSslIfHttps()
+            connAuth.requestMethod = "GET"
+            connAuth.connectTimeout = 1500
+            connAuth.readTimeout = 1500
+
+            when (connAuth.responseCode) {
                 200 -> onMessageUpdate("Server is running ✅", true)
                 405 -> onMessageUpdate("DNS issue, please fix network ⚠️", false)
-                else -> onMessageUpdate("Server not running ❌", false)
+                else -> onMessageUpdate("Server running, login required 🔑", false)
             }
         } catch (_: Exception) {
-//            onMessageUpdate("Server is not running. If issue persists, go to main screen to debug.", false)
+            onMessageUpdate("Server not running ❌", false)
         }
     }
 }

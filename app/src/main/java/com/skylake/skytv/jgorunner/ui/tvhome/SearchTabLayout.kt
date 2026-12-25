@@ -91,7 +91,8 @@ fun SearchTabLayout(
     val localPORT by remember {
         mutableIntStateOf(preferenceManager.myPrefs.jtvGoServerPort)
     }
-    val basefinURL = "http://localhost:$localPORT"
+//    val basefinURL = "http://localhost:$localPORT"
+    val basefinURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPORT"
     var fetched by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
 
@@ -225,7 +226,8 @@ fun SearchTabLayout(
                         ) {
                             Column {
                                 GlideImage(
-                                    model = "http://localhost:${localPORT}/jtvimage/${channel.logoUrl}",
+                                    model = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:${localPORT}/jtvimage/${channel.logoUrl}",
+//                                    model = "http://localhost:${localPORT}/jtvimage/${channel.logoUrl}",
                                     contentDescription = channel.channel_name,
                                     modifier = Modifier
                                         .fillMaxWidth()

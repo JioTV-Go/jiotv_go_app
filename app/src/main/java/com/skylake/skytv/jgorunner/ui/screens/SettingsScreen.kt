@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mediation
 import androidx.compose.material.icons.filled.Pix
 import androidx.compose.material.icons.filled.Public
@@ -44,9 +45,11 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SoupKitchen
 import androidx.compose.material.icons.filled.Stream
 import androidx.compose.material.icons.filled.Timelapse
+import androidx.compose.material.icons.filled.Token
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,16 +83,20 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import com.skylake.skytv.jgorunner.R
 import com.skylake.skytv.jgorunner.activities.AppListActivity
 import com.skylake.skytv.jgorunner.core.data.JTVConfigurationManager
 import com.skylake.skytv.jgorunner.data.SkySharedPref
+import com.skylake.skytv.jgorunner.services.BinaryService
 import com.skylake.skytv.jgorunner.ui.components.BackupDialog
 import com.skylake.skytv.jgorunner.ui.components.JTVModeSelectorPopup
+import com.skylake.skytv.jgorunner.ui.components.JTVUISelectorPopup
 import com.skylake.skytv.jgorunner.ui.components.ModeSelectionDialog
 import com.skylake.skytv.jgorunner.ui.components.restoreBackup
 import kotlin.system.exitProcess
@@ -146,9 +153,6 @@ fun SettingsScreen(
     var isSwitchOnCheckForUpdate by remember {
         mutableStateOf(preferenceManager.myPrefs.enableAutoUpdate)
     }
-    var isSwitchDarkMode by remember {
-        mutableStateOf(preferenceManager.myPrefs.darkMODE)
-    }
     var selectedIPTVTime by remember {
         mutableIntStateOf(preferenceManager.myPrefs.iptvLaunchCountdown)
     }
@@ -156,14 +160,23 @@ fun SettingsScreen(
         mutableIntStateOf(preferenceManager.myPrefs.jtvGoServerPort)
     }
 
+    var isSwitchOnForHTTPS by remember {
+        mutableStateOf(preferenceManager.myPrefs.isHTTPS)
+    }
+
     var showPortDialog by remember { mutableStateOf(false) }
     var showModeDialog by remember { mutableStateOf(false) }
     var showOperationDialog by remember { mutableStateOf(false) }
+    var showOpUIDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var showBackupDialog by remember { mutableStateOf(false) }
     var showRestartDialog by remember { mutableStateOf(false) }
     var showRestartAppDialog by remember { mutableStateOf(false) }
     var showRestart by remember { mutableStateOf(false) }
+    var showHTTPSWarningDialog by remember { mutableStateOf(false) }
+    var showHttpsNewBadge by remember { mutableStateOf(true) }
+    var showHttpsRestartDialog by remember { mutableStateOf(false) }
+
 
     // Update shared preference when switch states change
     LaunchedEffect(isSwitchOnForLOCAL) {
@@ -205,11 +218,6 @@ fun SettingsScreen(
         applySettings()
     }
 
-    LaunchedEffect(isSwitchDarkMode) {
-        preferenceManager.myPrefs.darkMODE = isSwitchDarkMode
-        applySettings()
-    }
-
     LaunchedEffect(isLoginCheckEnabled) {
         preferenceManager.myPrefs.loginChk = isLoginCheckEnabled
         applySettings()
@@ -228,6 +236,14 @@ fun SettingsScreen(
     LaunchedEffect(selectedIndex) {
         preferenceManager.myPrefs.operationMODE = selectedIndex
         applySettings()
+    }
+
+    LaunchedEffect(isSwitchOnForHTTPS) {
+        if (isSwitchOnForHTTPS != preferenceManager.myPrefs.isHTTPS) {
+            preferenceManager.myPrefs.isHTTPS = isSwitchOnForHTTPS
+            applySettings()
+            showHttpsRestartDialog = true
+        }
     }
 
     Column(
@@ -266,6 +282,14 @@ fun SettingsScreen(
                     title = "Operation Mode : $opMode",
                     subtitle = "Select mode for app operation",
                     onClick = { showOperationDialog = true })
+            }
+
+            item {
+
+                SettingItem(icon = Icons.Filled.Token,
+                    title = "Operation UI",
+                    subtitle = "Choose your preferred interface",
+                    onClick = { showOpUIDialog = true })
             }
 
             item {
@@ -320,6 +344,24 @@ fun SettingsScreen(
             item {
                 SettingSwitchItem(
                     icon = Icons.Filled.Security,
+                    title = "Enable HTTPS",
+                    subtitle = "Serve traffic securely (Experimental)",
+                    isChecked = isSwitchOnForHTTPS,
+                    showBadge = showHttpsNewBadge,
+                    onCheckedChange = { isChecked ->
+                        if (isChecked) {
+                            showHTTPSWarningDialog = true
+                            showHttpsNewBadge = false
+                        } else {
+                            isSwitchOnForHTTPS = false
+                        }
+                    }
+                )
+            }
+
+            item {
+                SettingSwitchItem(
+                    icon = Icons.Filled.Lock,
                     title = "DRM",
                     subtitle =  "DRM toggle [chrome/firefox only]",
                     isChecked = isSwitchOnForDRM,
@@ -454,14 +496,6 @@ fun SettingsScreen(
 
             item {
                 HorizontalDividerLineTrx("Miscellaneous")
-            }
-
-            item {
-                SettingSwitchItem(icon = Icons.Filled.DarkMode,
-                    title = "Always Dark Mode",
-                    subtitle = "Toggle between dark and auto",
-                    isChecked = isSwitchDarkMode,
-                    onCheckedChange = { isChecked -> isSwitchDarkMode = isChecked })
             }
 
             item {
@@ -667,6 +701,60 @@ fun SettingsScreen(
         }
     )
 
+    JTVUISelectorPopup(
+        context = context,
+        isVisible = showOpUIDialog,
+        preferenceManager = preferenceManager,
+        onModeSelected = {
+            showOpUIDialog = false
+        },
+        onDismiss = {
+            showOpUIDialog = false
+        }
+    )
+
+//    JTVThemeSelectorPopup(
+//        context = context,
+//        isVisible = showThemeDialog,
+//        preferenceManager = preferenceManager,
+//        onThemeSelected = { newMode ->
+//            themeModeState = newMode
+//            showThemeDialog = false
+//        },
+//        onDismiss = {
+//            showThemeDialog = false
+//        }
+//    )
+
+    if (showHTTPSWarningDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showHTTPSWarningDialog = false
+                isSwitchOnForHTTPS = false
+            },
+            title = { Text("Experimental HTTPS") },
+            text = {
+                Text("This feature is experimental. Local HTTPS uses a self-signed SSL certificate. Because it is not verified by an official authority, your browser or client will flag it as a security risk (e.g., 'Your connection is not private'). You will need to manually accept the risk/bypass the warning in your browser to connect.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showHTTPSWarningDialog = false
+                    isSwitchOnForHTTPS = true
+                }) {
+                    Text("I Understand")
+                }
+            },
+            dismissButton = {
+                Button(onClick = {
+                    showHTTPSWarningDialog = false
+                    isSwitchOnForHTTPS = false
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     // Restart App Dialog
     if (showRestartAppDialog) {
         Dialog(
@@ -725,6 +813,52 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+
+    if (showHttpsRestartDialog) {
+        LaunchedEffect(Unit) {
+            Toast.makeText(context, "Restarting app to apply changes...", Toast.LENGTH_SHORT).show()
+            try {
+                val stopIntent = Intent(context, BinaryService::class.java).apply {
+                    action = BinaryService.ACTION_STOP_BINARY
+                }
+                context.startService(stopIntent)
+            } catch (e: Exception) {
+                Log.e("SettingsScreen", "Error stopping BinaryService", e)
+            }
+            delay(2000L)
+            restartAppV1(activity)
+        }
+
+        Dialog(
+            onDismissRequest = { },
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(24.dp)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(48.dp),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Restarting app to apply changes...",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
     }
 
 }
@@ -797,6 +931,7 @@ fun SettingSwitchItem(
     subtitle: String,
     isChecked: Boolean,
     enabled: Boolean = true,
+    showBadge: Boolean = false,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -810,11 +945,27 @@ fun SettingSwitchItem(
     ) {
         Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(24.dp))
         Spacer(modifier = Modifier.width(16.dp))
-        Column {
-            Text(text = title, fontWeight = FontWeight.Bold)
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = title, fontWeight = FontWeight.Bold)
+                if (showBadge) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "New",
+                        color = Color.Red,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .background(
+                                color = Color.Red.copy(alpha = 0.1f),
+                                shape = MaterialTheme.shapes.small
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Text(text = subtitle, fontSize = 12.sp, color = Color.Gray)
         }
-        Spacer(modifier = Modifier.weight(1f))
         Switch(checked = isChecked, onCheckedChange = { onCheckedChange(it) }, enabled = enabled)
     }
 }

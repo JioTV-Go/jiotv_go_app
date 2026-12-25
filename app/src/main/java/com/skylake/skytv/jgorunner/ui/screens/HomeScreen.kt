@@ -95,15 +95,19 @@ fun HomeScreen(
 ) {
 
     val context = LocalContext.current
-    val regex = Regex("http://(?:\\d+\\.\\d+\\.\\d+\\.\\d+|localhost)(:\\d+)?")
+    val preferenceManager = SkySharedPref.getInstance(context)
+
+    val isHTTPS = if (preferenceManager.myPrefs.isHTTPS) "https" else "http"
+    val regex = Regex("$isHTTPS://(?:\\d+\\.\\d+\\.\\d+\\.\\d+|localhost)(:\\d+)?")
+
     fun updateURL(url: String): String {
         return url.replace(regex) { matchResult ->
             val port = matchResult.groups[1]?.value ?: ""
-            "http://localhost$port"
+            "$isHTTPS://localhost$port"
         }.replace("/playlist.m3u", "")
     }
     val baseUrl = updateURL(publicJTVServerURL)
-    val preferenceManager = SkySharedPref.getInstance(context)
+
 
     Column(
         modifier = Modifier
@@ -219,11 +223,11 @@ fun HomeScreen(
             RunIPTVButton {
                 onRunIPTVButtonClick()
             }
-            DebugButton(
-                enabled = isServerRunning
-            ) {
-                onDebugButtonClick()
-            }
+//            DebugButton(
+//                enabled = isServerRunning
+//            ) {
+//                onDebugButtonClick()
+//            }
             OmniTvButton(
                 enabled = isServerRunning
             ) {
@@ -242,7 +246,9 @@ fun HomeScreen(
         Spacer(modifier = Modifier.height(10.dp))
 
         Column(
-            modifier = Modifier.alpha(if (isServerRunning) 1f else 0f)
+            modifier = Modifier.alpha(
+                if (isServerRunning || (outputText.isNotEmpty() && outputText != "ℹ️ Output logs" && outputText != "Server stopped")) 1f else 0f
+            )
         ) {
             val outputScrollState = rememberScrollState()
 
@@ -470,7 +476,7 @@ fun RowScope.OmniTvButton(
         contentPadding = PaddingValues(2.dp),
         enabled = enabled
     ) {
-        ButtonContent("Omni TV", Icons.TwoTone.AutoAwesome  )
+        ButtonContent("TV", Icons.TwoTone.AutoAwesome  )
     }
 }
 

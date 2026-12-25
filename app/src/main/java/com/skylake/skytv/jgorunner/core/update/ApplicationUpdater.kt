@@ -38,6 +38,12 @@ object ApplicationUpdater {
     var onInstallFailed: (() -> Unit)? = null
 
     /**
+     * Set to false to disable update checks / GitHub server pings on app startup in DEBUG builds.
+     * Set to true if you want update checking to run during DEBUG build testing.
+     */
+    var ENABLE_UPDATE_CHECK_IN_DEBUG = false
+
+    /**
      * Fetches the newest release asset for THIS build's edition — the normal update path.
      */
     suspend fun fetchLatestReleaseInfo(): DownloadAsset? =

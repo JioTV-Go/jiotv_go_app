@@ -74,7 +74,9 @@ fun Main_Layout_3rd(context: Context, reloadTrigger: Int) {
     val localPORT by remember {
         mutableIntStateOf(preferenceManager.myPrefs.jtvGoServerPort)
     }
-    val basefinURL = "http://localhost:$localPORT"
+//    val basefinURL = "http://localhost:$localPORT"
+    val basefinURL = "${if (preferenceManager.myPrefs.isHTTPS) "https" else "http"}://localhost:$localPORT"
+
     var selectedChannel by remember { mutableStateOf<M3UChannelExp?>(null) }
     var epgData by remember { mutableStateOf<EpgProgram?>(null) }
     val epgDebugVar by remember { mutableStateOf(preferenceManager.myPrefs.epgDebug) }

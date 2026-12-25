@@ -4,7 +4,7 @@ import com.google.gson.annotations.SerializedName
 
 data class JTVConfiguration(
     @SerializedName("epg")
-    var epg: Boolean = false,
+    var epg: Boolean = true,
 
     @SerializedName("debug")
     var debug: Boolean = false,
