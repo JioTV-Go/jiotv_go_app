@@ -119,7 +119,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val OMNI_TAG = "OmniPlayerScreen"
-private const val OMNI_DEBUG_LOGS = true // Set to false to disable all player Log.d output
+private const val OMNI_DEBUG_LOGS = false
 private const val OMNI_PERF_TAG = "OmniPerf"
 
 private object OmniPerf {
@@ -246,7 +246,7 @@ private fun buildOkHttpClient(context: Context): OkHttpClient {
         .dispatcher(dispatcher)
         .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
         .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .dns(fastDns)
@@ -481,7 +481,7 @@ fun OmniPlayerScreen(
             .build()
     }
 
-    var isHlsFastStartCapped by remember { mutableStateOf(false) }
+    var isFastStartCapped by remember { mutableStateOf(false) }
 
     val trackSelector = remember {
         val adaptiveFactory = AdaptiveTrackSelection.Factory(
@@ -511,7 +511,7 @@ fun OmniPlayerScreen(
                 .setMaxVideoBitrate(Int.MAX_VALUE)
                 .setForceHighestSupportedBitrate(false)
         )
-        isHlsFastStartCapped = false
+        isFastStartCapped = false
     }
 
     val exoPlayer = remember {
@@ -590,9 +590,9 @@ fun OmniPlayerScreen(
                         isBuffering = (state == Player.STATE_BUFFERING)
                         if (state == Player.STATE_READY) {
                             playerError = null
-                            if (isHlsFastStartCapped) {
+                            if (isFastStartCapped) {
                                 restoreFullQuality()
-                                OmniPerf.d("HLS fast-start cap lifted -> ramping to full HD")
+                                OmniPerf.d("Fast-start cap lifted -> ramping to full HD")
                             }
                             LogCollector.log("OmniPlayer: Playback STATE_READY for channel: ${activeChannel?.name}")
                         }
@@ -728,9 +728,9 @@ fun OmniPlayerScreen(
 
     LaunchedEffect(isBuffering, activeChannel) {
         if (isBuffering && playerError == null) {
-            delay(10_000L)
+            delay(18_000L)
             if (isBuffering && exoPlayer.playbackState == Player.STATE_BUFFERING) {
-                LogCollector.log("OmniPlayer: Stall >10s on '${activeChannel?.name}', nudging live edge")
+                LogCollector.log("OmniPlayer: Stall >18s on '${activeChannel?.name}', nudging live edge")
                 runCatching {
                     if (isMovieOrVod) exoPlayer.seekTo(exoPlayer.currentPosition)
                     else exoPlayer.seekToDefaultPosition()
@@ -921,15 +921,15 @@ fun OmniPlayerScreen(
                         .setMaxVideoBitrate(800_000)
                         .setForceHighestSupportedBitrate(false)
                 )
-                isHlsFastStartCapped = true
-                OmniPerf.d("HLS fast-start cap applied (<=800Kbps / ${capHeight}p)")
-            } else if (isHlsFastStartCapped) {
+                isFastStartCapped = true
+                OmniPerf.d("Fast-start cap applied (HLS, <=800Kbps / ${capHeight}p)")
+            } else if (isFastStartCapped) {
                 restoreFullQuality()
             }
 
+            streamCallFactory.cancelActiveStreamCalls()
             OmniPerf.d("Calling exoPlayer.setMediaSource() (currentState=${exoPlayer.playbackState})")
             exoPlayer.setMediaSource(mediaSource, true)
-            streamCallFactory.cancelActiveStreamCalls()
             if (exoPlayer.playbackState == Player.STATE_IDLE) {
                 OmniPerf.d("Calling exoPlayer.prepare()")
                 exoPlayer.prepare()
