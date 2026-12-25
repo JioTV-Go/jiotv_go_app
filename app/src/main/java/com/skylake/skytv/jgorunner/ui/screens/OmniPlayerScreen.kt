@@ -913,7 +913,7 @@ fun OmniPlayerScreen(
                 }
             }
 
-            if (streamType == OmniStreamType.HLS_PLAIN) {
+            if (!isMovieOrVod && streamType == OmniStreamType.HLS_PLAIN) {
                 val capHeight = if (qualityMaxHeight in 1..480) qualityMaxHeight else 480
                 trackSelector.setParameters(
                     trackSelector.buildUponParameters()
@@ -923,7 +923,7 @@ fun OmniPlayerScreen(
                 )
                 isFastStartCapped = true
                 OmniPerf.d("Fast-start cap applied (HLS, <=800Kbps / ${capHeight}p)")
-            } else if (isFastStartCapped) {
+            } else {
                 restoreFullQuality()
             }
 
