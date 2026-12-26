@@ -37,8 +37,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.annotation.OptIn
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.launch
@@ -52,6 +55,7 @@ enum class SettingsCategoryTab(val label: String, val icon: ImageVector) {
     OTHER_SYSTEM("System", Icons.Default.Settings)
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun OmniPlayerSettingsDialog(
     prefManager: SkySharedPref,
@@ -72,6 +76,9 @@ fun OmniPlayerSettingsDialog(
     // State holders for preference values so UI updates in real-time
     var currentQualityMaxHeight by remember { mutableIntStateOf(prefManager.myPrefs.omniQualityMaxHeight) }
     var currentAudioLanguage by remember { mutableStateOf(prefManager.myPrefs.omniPreferredAudioLanguage ?: "Auto") }
+    var currentAspectRatioMode by remember(prefManager.myPrefs.omniAspectRatioMode) {
+        mutableIntStateOf(prefManager.myPrefs.omniAspectRatioMode)
+    }
     var currentAutoOpenServer by remember {
         val saved = prefManager.myPrefs.omniAutoOpenServer
         mutableStateOf(if (saved?.equals("Favorites", ignoreCase = true) == true || saved == "favorite://omni") "Favorites" else "JioTV Go")
@@ -86,10 +93,21 @@ fun OmniPlayerSettingsDialog(
     // Dialog state controllers for sub-pickers
     var showQualityPicker by remember { mutableStateOf(false) }
     var showAudioLangPicker by remember { mutableStateOf(false) }
+    var showAspectRatioPicker by remember { mutableStateOf(false) }
     var showGridColumnPicker by remember { mutableStateOf(false) }
     var showGridRowPicker by remember { mutableStateOf(false) }
     var showRearrangeCategoriesDialog by remember { mutableStateOf(false) }
     var showAutoOpenServerPicker by remember { mutableStateOf(false) }
+
+    val aspectRatioOptions = remember {
+        listOf(
+            "Fit" to AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            "Fill" to AspectRatioFrameLayout.RESIZE_MODE_FILL,
+            "Zoom" to AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            "Fixed Width" to AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
+            "Fixed Height" to AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
+        )
+    }
 
     val qualityOptions = remember {
         listOf(
@@ -411,6 +429,17 @@ fun OmniPlayerSettingsDialog(
                                     )
                                 }
                                 item {
+                                    val aspectRatioLabel = aspectRatioOptions
+                                        .firstOrNull { it.second == currentAspectRatioMode }?.first ?: "Fit"
+
+                                    PlayerSettingsRowItem(
+                                        title = "Aspect Ratio",
+                                        subtitle = "Current: $aspectRatioLabel",
+                                        icon = Icons.Default.AspectRatio,
+                                        onClick = { showAspectRatioPicker = true }
+                                    )
+                                }
+                                item {
                                     PlayerSettingsRowItem(
                                         title = "Default Server",
                                         subtitle = "Opens on launch: $currentAutoOpenServer",
@@ -466,6 +495,23 @@ fun OmniPlayerSettingsDialog(
                                         onCheckedChange = {
                                             checked = it
                                             prefManager.myPrefs.enablePip = it
+                                            prefManager.savePreferences()
+                                            onSettingsChanged()
+                                        }
+                                    )
+                                }
+                                item {
+                                    var checked by remember(prefManager.myPrefs.omniBackgroundAudioPlay) {
+                                        mutableStateOf(prefManager.myPrefs.omniBackgroundAudioPlay)
+                                    }
+                                    PlayerSettingsToggleItem(
+                                        title = "Background Audio Play",
+                                        subtitle = "Keep audio playing when minimized or screen is off (PiP unaffected)",
+                                        icon = Icons.Default.Headphones,
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            checked = it
+                                            prefManager.myPrefs.omniBackgroundAudioPlay = it
                                             prefManager.savePreferences()
                                             onSettingsChanged()
                                         }
@@ -679,6 +725,31 @@ fun OmniPlayerSettingsDialog(
                 prefManager.savePreferences()
                 onSettingsChanged()
                 showQualityPicker = false
+            }
+        )
+    }
+
+    // Sub-dialog: Aspect Ratio Picker
+    if (showAspectRatioPicker) {
+        val currentLabel = aspectRatioOptions
+            .firstOrNull { it.second == currentAspectRatioMode }?.first ?: "Fit"
+
+        OmniFilterDialog(
+            title = "Aspect Ratio",
+            options = aspectRatioOptions.map { it.first },
+            selectedOptions = setOf(currentLabel),
+            singleSelect = true,
+            onDismiss = { showAspectRatioPicker = false },
+            onConfirm = { selection ->
+                val chosenLabel = selection.firstOrNull() ?: "Fit"
+                val chosenMode = aspectRatioOptions
+                    .firstOrNull { it.first == chosenLabel }?.second
+                    ?: AspectRatioFrameLayout.RESIZE_MODE_FIT
+                prefManager.myPrefs.omniAspectRatioMode = chosenMode
+                currentAspectRatioMode = chosenMode
+                prefManager.savePreferences()
+                onSettingsChanged()
+                showAspectRatioPicker = false
             }
         )
     }

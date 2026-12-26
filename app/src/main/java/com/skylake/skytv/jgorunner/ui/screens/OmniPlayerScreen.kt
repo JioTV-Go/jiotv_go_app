@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
@@ -14,6 +15,9 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -473,7 +477,22 @@ fun OmniPlayerScreen(
         if (isTv) flashHud() else openController()
     }
 
-    var currentResizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    val validResizeModes = remember {
+        setOf(
+            AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            AspectRatioFrameLayout.RESIZE_MODE_FILL,
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
+        )
+    }
+
+    var currentResizeMode by remember {
+        val saved = preferenceManager.myPrefs.omniAspectRatioMode
+        mutableIntStateOf(
+            if (saved in validResizeModes) saved else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        )
+    }
 
     val bandwidthMeter = remember {
         DefaultBandwidthMeter.Builder(context)
@@ -723,6 +742,72 @@ fun OmniPlayerScreen(
         onDispose {
             streamCallFactory.cancelActiveStreamCalls()
             exoPlayer.release()
+        }
+    }
+
+    var isPlayerKilled by remember { mutableStateOf(false) }
+
+    DisposableEffect(context, exoPlayer) {
+        val act = context as? Activity
+        val lifecycleOwner = context as? LifecycleOwner
+
+        fun killPlayer() {
+            if (isPlayerKilled) return
+            isPlayerKilled = true
+            LogCollector.log("OmniPlayerScreen: Background audio OFF -> killing player")
+            streamCallFactory.cancelActiveStreamCalls()
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+            }
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                act.finish()
+            } else {
+                runCatching { exoPlayer.release() }
+            }
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    val savedMode = preferenceManager.myPrefs.omniAspectRatioMode
+                    val resolvedMode = if (savedMode in validResizeModes) {
+                        savedMode
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    if (currentResizeMode != resolvedMode) {
+                        currentResizeMode = resolvedMode
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (!preferenceManager.myPrefs.omniBackgroundAudioPlay &&
+                        act?.isChangingConfigurations != true
+                    ) {
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        val isScreenOff = pm != null && !pm.isInteractive
+                        if (isScreenOff) {
+                            killPlayer()
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    // Active PiP stays in ON_PAUSE and never triggers ON_STOP.
+                    // ON_STOP triggers on Home (no PiP), app switch, screen off, or closing PiP.
+                    if (!preferenceManager.myPrefs.omniBackgroundAudioPlay &&
+                        act?.isChangingConfigurations != true
+                    ) {
+                        killPlayer()
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
         }
     }
 
@@ -1338,7 +1423,11 @@ fun OmniPlayerScreen(
                     }
                 },
                 update = { view ->
-                    view.resizeMode = currentResizeMode
+                    if (view.resizeMode != currentResizeMode) {
+                        view.resizeMode = currentResizeMode
+                        view.requestLayout()
+                        view.invalidate()
+                    }
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -1548,7 +1637,11 @@ fun OmniPlayerScreen(
                     preferenceManager = preferenceManager,
                     focusRequester = settingsPanelFocusRequester,
                     currentResizeMode = currentResizeMode,
-                    onResizeModeChange = { currentResizeMode = it },
+                    onResizeModeChange = { newMode ->
+                        currentResizeMode = newMode
+                        preferenceManager.myPrefs.omniAspectRatioMode = newMode
+                        preferenceManager.savePreferences()
+                    },
                     currentChannel = activeChannel,
                     serverUrl = serverUrl,
                     onClose = { showSettingsPanel = false },
