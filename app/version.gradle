@@ -1,5 +1,5 @@
 //Version Config
 ext {
-    appVersionCode = 21
+    appVersionCode = 22
     appVersionName = "1.3.0"
 }

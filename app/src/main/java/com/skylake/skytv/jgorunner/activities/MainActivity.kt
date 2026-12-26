@@ -116,6 +116,8 @@ class MainActivity : FragmentActivity() {
     private var showAppUpdatePopup by mutableStateOf(false)
     private var showLoginPopup by mutableStateOf(false)
     private var showLoginPopupD by mutableStateOf(false)
+    private val isLoginDialogOpen: Boolean
+        get() = showLoginPopupD || currentScreen == "Login"
     private var isServerRunning by mutableStateOf(false)
     var showOpUIDialog by  mutableStateOf(false)
     private var isGlowBox by mutableStateOf(false)
@@ -495,6 +497,10 @@ class MainActivity : FragmentActivity() {
                                 onOmniTvButtonClick = {
                                     currentScreen = "OmniTv"
                                 },
+                                onLoginButtonClick = {
+                                    showLoginPopup = false
+                                    showLoginPopupD = true
+                                },
                                 onExitButtonClick = {
                                     stopBinary(
                                         context = this@MainActivity,
@@ -549,7 +555,8 @@ class MainActivity : FragmentActivity() {
                             "Login" -> LoginScreenPop(
                                 showDialog = true,
                                 onDismissRequest = { currentScreen = "Home" },
-                                context = this@MainActivity
+                                context = this@MainActivity,
+                                onLoginSuccess = { onLoginVerified() }
                             )
                             "Cast" -> CastScreen(context = this@MainActivity)
                             "Zone" -> ZoneScreen(
@@ -587,7 +594,7 @@ class MainActivity : FragmentActivity() {
                         )
 
                         LoginPopup(
-                            isVisible = showLoginPopup,
+                            isVisible = showLoginPopup && !isLoginDialogOpen,
                             title = "Login Required",
                             text = "Please log in to watch channels",
                             confirmButtonText = "Login",
@@ -624,8 +631,10 @@ class MainActivity : FragmentActivity() {
                             onDismissRequest = {
                                 showLoginPopupD = false
                             },
-                            context = this@MainActivity
+                            context = this@MainActivity,
+                            onLoginSuccess = { onLoginVerified() }
                         )
+
 
                         CustPopup(
                             isVisible = showBinaryUpdatePopup,
@@ -1055,7 +1064,9 @@ class MainActivity : FragmentActivity() {
                     isGlowBox = false
                     isServerRunning = true
                     if (preferenceManager.myPrefs.loginChk) {
-                        showLoginPopup = true
+                        if (!isLoginDialogOpen) {
+                            showLoginPopup = true
+                        }
                     } else {
                         if (preferenceManager.myPrefs.autoStartIPTV) {
                             countdownJob?.cancel() // Cancel any existing countdown job
@@ -1426,6 +1437,16 @@ class MainActivity : FragmentActivity() {
     private fun showToast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         Log.e("OverlayPermission", message)
+    }
+
+    private fun onLoginVerified() {
+        showLoginPopup = false
+        showLoginPopupD = false
+        isServerRunning = true
+        isGlowBox = true
+        if (currentScreen == "Login") {
+            currentScreen = "Home"
+        }
     }
 
 

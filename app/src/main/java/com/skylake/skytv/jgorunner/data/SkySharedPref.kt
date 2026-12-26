@@ -133,6 +133,8 @@ class SkySharedPref(context: Context) {
             putString("omni_horizontal_category_order", prefs.omniHorizontalCategoryOrder)
             putBoolean("omni_use_official_logos", prefs.omniUseOfficialLogos)
             putBoolean("isHTTPS", prefs.isHTTPS)
+            putBoolean("omni_background_audio_play", prefs.omniBackgroundAudioPlay)
+            putInt("omni_aspect_ratio_mode", prefs.omniAspectRatioMode)
         }
     }
 
@@ -228,7 +230,9 @@ class SkySharedPref(context: Context) {
             omniHorizontalGridRowCount = sharedPreferences.getInt("omni_horizontal_grid_row_count", 1),
             omniHorizontalCategoryOrder = sharedPreferences.getString("omni_horizontal_category_order", null),
             omniUseOfficialLogos = sharedPreferences.getBoolean("omni_use_official_logos", true),
-            isHTTPS = sharedPreferences.getBoolean("isHTTPS", false)
+            isHTTPS = sharedPreferences.getBoolean("isHTTPS", false),
+            omniBackgroundAudioPlay = sharedPreferences.getBoolean("omni_background_audio_play", false),
+            omniAspectRatioMode = sharedPreferences.getInt("omni_aspect_ratio_mode", 0)
         )
     }
 
@@ -335,5 +339,7 @@ class SkySharedPref(context: Context) {
         var omniHorizontalCategoryOrder: String? = null,
         var omniUseOfficialLogos: Boolean = true,
         var isHTTPS: Boolean = false,
+        var omniBackgroundAudioPlay: Boolean = false,
+        var omniAspectRatioMode: Int = 0,
     )
 }

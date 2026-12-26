@@ -22,11 +22,13 @@ object NetworkClientHolder {
     val unsafeOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as X509TrustManager)
-            .hostnameVerifier { _, _ -> true }
+            .hostnameVerifier { hostname, _ -> hostname == "127.0.0.1" || hostname == "localhost" }
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(1500, TimeUnit.MILLISECONDS)
             .readTimeout(1500, TimeUnit.MILLISECONDS)
             .callTimeout(3000, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(true)
+            .retryOnConnectionFailure(false)
             .build()
     }
 }
@@ -52,28 +54,7 @@ suspend fun checkServerStatus(
         is ServerHealthState.RunningAndAuthenticated -> onLoginSuccess()
         is ServerHealthState.RunningLoginRequired -> onLoginFailure()
         is ServerHealthState.Down -> onServerDown(state.reason)
-        else -> onServerDown(null)
+        is ServerHealthState.Idle,
+        is ServerHealthState.Checking -> onServerDown(null)
     }
-}
-
-suspend fun checkServerStatus(
-    port: Int,
-    onLoginSuccess: () -> Unit,
-    onLoginFailure: () -> Unit,
-    onServerDown: () -> Unit,
-    baseDelay: Long = 100L,
-    maxDelay: Long = 1500L,
-    maxAttempts: Int = 10,
-    isHTTPS: Boolean = false
-) {
-    checkServerStatus(
-        port = port,
-        onLoginSuccess = onLoginSuccess,
-        onLoginFailure = onLoginFailure,
-        onServerDown = { _ -> onServerDown() },
-        baseDelay = baseDelay,
-        maxDelay = maxDelay,
-        maxAttempts = maxAttempts,
-        isHTTPS = isHTTPS
-    )
 }
