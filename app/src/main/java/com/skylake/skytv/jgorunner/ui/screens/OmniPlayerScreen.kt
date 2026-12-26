@@ -120,6 +120,7 @@ import java.net.InetAddress
 import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val OMNI_TAG = "OmniPlayerScreen"
@@ -1091,57 +1092,91 @@ fun OmniPlayerScreen(
     var dragSideIsLeft by remember { mutableStateOf(false) }
     var gestureIndicatorJob by remember { mutableStateOf<Job?>(null) }
     val enableSwipeGestures = preferenceManager.myPrefs.omniEnableSwipeGestures
+    val enableDoubleTapSeek = preferenceManager.myPrefs.omniEnableDoubleTapSeek
 
-    val swipeModifier = if (isTv || !enableSwipeGestures) Modifier else Modifier.pointerInput(Unit) {
+
+    var isActiveDrag by remember { mutableStateOf(false) }
+    var lastAppliedVolume by remember { mutableIntStateOf(-1) }
+
+    fun finishGestureDrag() {
+        if (isActiveDrag) {
+            isActiveDrag = false
+            gestureIndicatorJob?.cancel()
+            gestureIndicatorJob = scope.launch {
+                delay(1500)
+                showVolumeIndicator = false
+                showBrightnessIndicator = false
+            }
+        }
+    }
+
+    val swipeModifier = if (!enableSwipeGestures) Modifier else Modifier.pointerInput(enableSwipeGestures, isTv) {
         detectVerticalDragGestures(
             onDragStart = { offset ->
-                dragSideIsLeft = offset.x < (size.width / 2)
-                if (dragSideIsLeft) {
-                    val act = context as? Activity
-                    val lp = act?.window?.attributes
-                    val currentBrightness = if (lp != null && lp.screenBrightness >= 0f) lp.screenBrightness else 0.5f
-                    swipeBrightnessValue = currentBrightness
-                    showBrightnessIndicator = true
-                    showVolumeIndicator = false
-                } else {
-                    val currentVol = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat()
-                    swipeVolumeValue = currentVol / maxVolume
-                    showVolumeIndicator = true
-                    showBrightnessIndicator = false
-                }
-                gestureIndicatorJob?.cancel()
-            },
-            onDragEnd = {
-                gestureIndicatorJob = scope.launch {
-                    delay(1500)
-                    showVolumeIndicator = false
-                    showBrightnessIndicator = false
-                }
-            },
-            onVerticalDrag = { change, dragAmount ->
-                gestureIndicatorJob?.cancel()
-                val screenHeightPx = size.height.toFloat()
-                val delta = -dragAmount / screenHeightPx
-                if (dragSideIsLeft) {
-                    swipeBrightnessValue = (swipeBrightnessValue + delta).coerceIn(0f, 1f)
-                    val act = context as? Activity
-                    val lp = act?.window?.attributes
-                    if (lp != null) {
-                        lp.screenBrightness = swipeBrightnessValue
-                        act.runOnUiThread {
-                            act.window.attributes = lp
+                if (!showChannelPanel && !showSettingsPanel) {
+                    dragSideIsLeft = offset.x < (size.width / 2f)
+                    if (dragSideIsLeft && isTv) {
+                        isActiveDrag = false
+                    } else {
+                        isActiveDrag = true
+                        gestureIndicatorJob?.cancel()
+                        if (dragSideIsLeft) {
+                            val act = context as? Activity
+                            val lp = act?.window?.attributes
+                            val currentBrightness = if (lp != null && lp.screenBrightness >= 0f) lp.screenBrightness else 0.5f
+                            swipeBrightnessValue = currentBrightness
+                            showBrightnessIndicator = true
+                            showVolumeIndicator = false
+                        } else {
+                            val currentVol = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                            lastAppliedVolume = currentVol
+                            swipeVolumeValue = if (maxVolume > 0f) currentVol / maxVolume else 0f
+                            showVolumeIndicator = true
+                            showBrightnessIndicator = false
                         }
                     }
-                    showBrightnessIndicator = true
                 } else {
-                    swipeVolumeValue = (swipeVolumeValue + delta).coerceIn(0f, 1f)
-                    val targetVol = (swipeVolumeValue * maxVolume).toInt().coerceIn(0, maxVolume.toInt())
-                    audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetVol, 0)
-                    showVolumeIndicator = true
+                    isActiveDrag = false
+                }
+            },
+            onDragEnd = { finishGestureDrag() },
+            onDragCancel = { finishGestureDrag() },
+            onVerticalDrag = { change, dragAmount ->
+                if (isActiveDrag) {
+                    change.consume()
+                    gestureIndicatorJob?.cancel()
+                    val screenHeightPx = size.height.toFloat().coerceAtLeast(1f)
+                    val delta = -dragAmount / screenHeightPx
+                    if (dragSideIsLeft) {
+                        if (!isTv) {
+                            swipeBrightnessValue = (swipeBrightnessValue + delta).coerceIn(0f, 1f)
+                            val act = context as? Activity
+                            val lp = act?.window?.attributes
+                            if (lp != null) {
+                                lp.screenBrightness = swipeBrightnessValue
+                                act.runOnUiThread {
+                                    act.window.attributes = lp
+                                }
+                            }
+                            showBrightnessIndicator = true
+                        }
+                    } else {
+                        swipeVolumeValue = (swipeVolumeValue + delta).coerceIn(0f, 1f)
+                        val maxVolInt = maxVolume.toInt()
+                        if (maxVolInt > 0) {
+                            val targetVol = (swipeVolumeValue * maxVolume).roundToInt().coerceIn(0, maxVolInt)
+                            if (targetVol != lastAppliedVolume) {
+                                lastAppliedVolume = targetVol
+                                audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetVol, 0)
+                            }
+                        }
+                        showVolumeIndicator = true
+                    }
                 }
             }
         )
     }
+
 
 
     DisposableEffect(activeList, currentIndex, exoPlayer) {
@@ -1236,7 +1271,34 @@ fun OmniPlayerScreen(
                 .fillMaxSize()
                 .background(Color.Black)
                 .then(swipeModifier)
-                .pointerInput(isMovieOrVod) {
+                .pointerInput(isMovieOrVod, enableDoubleTapSeek) {
+                    val canDoubleTapSeek = isMovieOrVod && enableDoubleTapSeek
+                    val doubleTapHandler: ((androidx.compose.ui.geometry.Offset) -> Unit)? =
+                        if (canDoubleTapSeek) {
+                            { offset ->
+                                val duration = exoPlayer.duration
+                                if (!showChannelPanel && !showSettingsPanel && duration > 0L) {
+                                    val doubleTapLeft = offset.x < (size.width / 2f)
+                                    val seekDelta = if (doubleTapLeft) -10000L else 10000L
+
+                                    seekIndicatorForward = !doubleTapLeft
+                                    seekIndicatorSeconds = 10
+                                    showSeekIndicator = true
+
+                                    seekIndicatorJob?.cancel()
+                                    seekIndicatorJob = scope.launch {
+                                        delay(1200)
+                                        showSeekIndicator = false
+                                    }
+
+                                    val targetPos = (exoPlayer.currentPosition + seekDelta).coerceIn(0L, duration)
+                                    exoPlayer.seekTo(targetPos)
+                                }
+                            }
+                        } else {
+                            null
+                        }
+
                     detectTapGestures(
                         onTap = {
                             if (showController) {
@@ -1247,25 +1309,7 @@ fun OmniPlayerScreen(
                                 openController()
                             }
                         },
-                        onDoubleTap = { offset ->
-                            if (!isMovieOrVod) return@detectTapGestures
-                            val screenWidth = size.width
-                            val doubleTapLeft = offset.x < (screenWidth / 2)
-                            val seekDelta = if (doubleTapLeft) -10000L else 10000L
-
-                            seekIndicatorForward = !doubleTapLeft
-                            seekIndicatorSeconds = 10
-                            showSeekIndicator = true
-
-                            seekIndicatorJob?.cancel()
-                            seekIndicatorJob = scope.launch {
-                                delay(1200)
-                                showSeekIndicator = false
-                            }
-
-                            val targetPos = (exoPlayer.currentPosition + seekDelta).coerceIn(0L, exoPlayer.duration)
-                            exoPlayer.seekTo(targetPos)
-                        }
+                        onDoubleTap = doubleTapHandler
                     )
                 }
                 .onPreviewKeyEvent { event ->
